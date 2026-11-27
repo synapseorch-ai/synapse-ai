@@ -15,6 +15,21 @@ from typing import Any
 #: one is a credential the export held, to be listed under "Not carried over".
 CREDENTIAL_MARK = "‹credential removed›"
 
+#: A short business id, the whole value: 2 to 6 letters, an optional "-" or "_", 3 to 12 digits, and optionally one
+#: more "-" group of 1 to 6 letters or digits (HP-20511, INV10477, PO-88213-B, ORD_2026). It ends where the value
+#: does: a sentence's full stop may follow it; a further letter, digit, "/", "+", "=" or "-"/"." group may not.
+_BUSINESS_ID = (r"[A-Za-z]{2,6}[-_]?[0-9]{3,12}(?:-[A-Za-z0-9]{1,6})?"
+                r"(?![A-Za-z0-9_~+/=]|[-.][A-Za-z0-9_~+/=])")
+#: Words that make "<word> key" a credential's name: a value after one is never let through as an id. ("API key" and
+#: "secret key" are labels of their own.)
+_KEY_KINDS = ("private", "signing", "access", "encryption", "master", "license", "licence", "app", "account",
+              "client", "auth", "ssh", "deploy", "webhook")
+#: A bare "key" as a credential label (F896's "key: X"), except when what follows it is wholly a short business id
+#: and no word before it names a credential (F1766): "Order key: HP-20511" names an order, "private key: HP-20511" a
+#: key.
+_BARE_KEY = (r"key(?:" + "|".join(rf"(?<={kind}[\s-]key)" for kind in _KEY_KINDS) +
+             r"|(?!\s*(?:\bis\b|\bwas\b|[:=-])\s*" + _BUSINESS_ID + r"))")
+
 #: Credential shapes, most specific first. Each pattern's last group (or the
 #: whole match, when it has none) is what is replaced. Ids that are not
 #: secrets — `vs_…` vector stores, `wf_…` workflows — match none of them.
@@ -61,9 +76,10 @@ _CREDENTIALS: tuple[re.Pattern[str], ...] = (
     # whatever its shape: a vendor's own key matched no shape above and reached a run (F896, SAI2-P2's chg-09). It
     # must read like one: letters with digits, 8+ characters, starting with neither a quote nor a reference's `{`,
     # `$` or `<`, and not a URL. A sentence about a key ("the key is set", "token is expired") has no such value.
+    # A bare "key" is also the everyday word for an id: after it, a short business id is let through (F1766).
     re.compile(
         r"(?i)(\b(?:api[\s_-]?key|access[\s_-]?token|auth(?:entication)?[\s_-]?token|client[\s_-]?secret|"
-        r"secret[\s_-]?key|credential|secret|token|key)\b\s*(?:\bis\b|\bwas\b|[:=-])\s*)"
+        r"secret[\s_-]?key|credential|secret|token|" + _BARE_KEY + r")\b\s*(?:\bis\b|\bwas\b|[:=-])\s*)"
         r"(?![^\s]*://)(?=[A-Za-z0-9._~+/=-]*\d)(?=[A-Za-z0-9._~+/=-]*[A-Za-z])"
         r"([A-Za-z0-9][A-Za-z0-9._~+/=-]{6,}[A-Za-z0-9=])"
     ),
