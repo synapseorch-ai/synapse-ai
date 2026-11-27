@@ -882,12 +882,20 @@ class Team:
         name = agent.get("name") or agent_id
         from core.store import boards as store
         board_id = await self._board()
-        card, _ = await store.add_card(board_id, title=task[:200], body=task, kind="task",
-                                       by=self._lead_actor(), tainted=tainted)
+        # A card the store refuses (text that looks like a secret, past what a card keeps) is the assign's answer in
+        # the store's words, as the board tools say it, and nothing refused is saved: never a failed run (F1765).
+        try:
+            card, _ = await store.add_card(board_id, title=task[:200], body=task, kind="task",
+                                           by=self._lead_actor(), tainted=tainted)
+        except store.BoardError as exc:
+            raise Refused(str(exc)) from exc
         member = Member(id=f"m_{uuid.uuid4().hex[:8]}", agent_id=agent_id, name=name, task=task, card_id=card.id,
                         tainted=tainted)
         member.inbox = new_inbox()
-        claimed, _ = await store.claim(card.id, self.holder(member), by=self._lead_actor())
+        try:
+            claimed, _ = await store.claim(card.id, self.holder(member), by=self._lead_actor())
+        except store.BoardError as exc:
+            raise Refused(f"{exc} The task {card.id} is on the team's board, unclaimed.") from exc
         member.card_version = claimed.version
         self.members[member.id] = member
         self.tasks[card.id] = {"card_id": card.id, "title": card.title, "member": name, "member_id": member.id,
