@@ -172,13 +172,13 @@ class TestWhoGetsBoards:
 
     async def test_an_add_only_agent_refused_a_look_is_told_to_add_with_a_key(self, boards_on, fake_llm):
         """F557: gpt-4.1-mini, refused a `board_list` to check for duplicates, would not add at all. The refusal
-        says what it may do: add each with a key, which is never added twice."""
+        says what it may do: add each with a key naming its task, which is never added twice by it."""
         await _shared("Bugs", ("agent", "intake", "add"))
         await _shared("Mine", ("agent", "intake", "work"))
         await _turn(fake_llm, [tool_call("board_list", board="Bugs"), "done"], _agent(id="intake"))
         said = _observations(fake_llm, 1)
         assert "may only add cards to the shared board 'Bugs'" in said
-        assert "Add each one with board_add and a key" in said and "never added twice" in said
+        assert "Add each one with board_add and a key" in said and "never add the same task twice" in said
         assert "there is no need to check first" in str(fake_llm.calls[0]["volatile_tail"])
 
     async def test_a_visitor_a_builder_and_a_nested_turn_get_nothing(self, boards_on, fake_llm):
@@ -303,7 +303,7 @@ class TestTheTools:
                     _agent(id="intake"), **_wf())
         board = await store.find_scoped_board("workflow", "wf_bugs")
         assert len(await store.list_cards([board.id])) == 1
-        assert "Already on this workflow's board, not added again" in _observations(fake_llm, 2)
+        assert "You added this before, not added again" in _observations(fake_llm, 2)
 
     async def test_a_stale_update_is_refused_and_shown_the_card_as_it_is_now(self, boards_on, fake_llm, monkeypatch):
         """A person's edit between the call that saw the card and the update (BOARD2: the engine's version, not the

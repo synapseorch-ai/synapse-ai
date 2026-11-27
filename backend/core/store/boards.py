@@ -30,6 +30,7 @@ own session, checked, and then written with a WHERE that holds the read still tr
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from collections.abc import Awaitable, Callable
@@ -291,7 +292,7 @@ def _card(row, now: datetime | None = None) -> Card:
         expires = None
     return Card(
         id=row.id, board_id=row.board_id, kind=row.kind, title=row.title, body=row.body or "", status=status,
-        outcome=row.outcome, result=row.result or "", key=row.key, version=int(row.version or 1),
+        outcome=row.outcome, result=row.result or "", key=_caller_key(row.key), version=int(row.version or 1),
         holder_agent=holder_agent, holder_key=holder_key, holder_label=holder_label, claim_expires_at=expires,
         created_by=dict(row.created_by or {}), by_person=bool(row.by_person), run_id=row.run_id,
         tainted=bool(row.tainted), created_at=_aware(row.created_at), updated_at=_aware(row.updated_at),
@@ -371,9 +372,61 @@ def _key(value: Any) -> str | None:
         return None
     if len(key) > KEY_MAX:
         raise BadValue(f"A card's key is at most {KEY_MAX} characters.")
+    if _KEY_SEP in key or any(_SCOPE_FIRST <= ord(c) <= _SCOPE_LAST for c in key):
+        raise BadValue("A card's key can't hold that character: use letters, digits and ordinary punctuation.")
     if holds_credential(key):
         raise SecretInCard()
     return key
+
+
+# ── whose a key is (F1764) ─────────────────────────────────────────────────────
+#: A key is its adder's own: two agents keying different tasks by one order number are two cards, and a repeat by
+#: the same adder is still one. The adder's scope is kept inside the stored key, before `_KEY_SEP`, so the store's
+#: one constraint on keys (tenant, board, key) holds unchanged on every install; every reader gets the key as written
+#: (`_caller_key`). The scope is a digest of the adder written in private-use characters, which no one types, so a
+#: search for what was written never matches it, and no agent id is kept in the key.
+_KEY_SEP = "\x1f"
+_SCOPE_FIRST, _SCOPE_LAST = 0xE000, 0xE00F
+_SCOPE_LEN = 12
+
+
+def _adder(by: "Actor") -> str | None:
+    """Who a card's key belongs to: an agent by its id (its name may change), a person by the name their writes
+    carry. Synapse AI's own `turn:` keys, and a writer that is neither, keep the board-wide key they always had."""
+    if by.source == "synapse_ai":
+        return None
+    if by.agent:
+        return f"agent:{by.agent}"
+    if by.person:
+        return f"person:{by.person}"
+    return None
+
+
+def _scope_of(by: "Actor") -> str | None:
+    adder = _adder(by)
+    if adder is None:
+        return None
+    digest = hashlib.sha256(adder.encode("utf-8")).hexdigest()[:_SCOPE_LEN]
+    return "".join(chr(_SCOPE_FIRST + int(c, 16)) for c in digest)
+
+
+def _stored_key(key: str | None, by: "Actor") -> str | None:
+    scope = _scope_of(by) if key else None
+    return f"{scope}{_KEY_SEP}{key}" if scope else key
+
+
+def _caller_key(stored: str | None) -> str | None:
+    """The key as its adder wrote it, whatever the store keeps."""
+    if stored and _KEY_SEP in stored:
+        return stored.split(_KEY_SEP, 1)[1]
+    return stored
+
+
+def _same_adder(created_by: dict[str, Any] | None, by: "Actor") -> bool:
+    made = created_by or {}
+    if by.agent:
+        return made.get("agent") == by.agent
+    return bool(by.person) and not made.get("agent") and made.get("person") == by.person
 
 
 # ── boards ──────────────────────────────────────────────────────────────────────
@@ -627,14 +680,23 @@ async def get_card(card_id: str, *, now: datetime | None = None) -> Card | None:
     return _card(row, now) if row is not None else None
 
 
-async def _card_by_key(board_id: str, key: str) -> Card | None:
+async def _card_by_key(board_id: str, key: str, by: Actor | None = None) -> Card | None:
+    """The card `by` already added with `key` on this board (F1764): under its own scope, or, keyed before the scope
+    was kept, the bare key's card when `by` added it. A writer with no scope, and a caller that names no writer
+    (Synapse AI's own board, `boards.assistant`), match the bare key, as before."""
     from core.store import session
     from core.store.models import BoardCardDB
 
+    scoped = _stored_key(key, by) if by is not None else key
     async with session() as s:
         row = (await s.execute(select(BoardCardDB).where(
             BoardCardDB.tenant_id == get_tenant(), BoardCardDB.board_id == board_id,
-            BoardCardDB.key == key))).scalars().first()
+            BoardCardDB.key == scoped))).scalars().first()
+        if row is None and scoped != key:
+            legacy = (await s.execute(select(BoardCardDB).where(
+                BoardCardDB.tenant_id == get_tenant(), BoardCardDB.board_id == board_id,
+                BoardCardDB.key == key))).scalars().first()
+            row = legacy if legacy is not None and _same_adder(legacy.created_by, by) else None
     return _card(row) if row is not None else None
 
 
@@ -871,7 +933,7 @@ async def add_card(board_id: str, *, title: str, body: str = "", kind: str = "ta
     if board is None:
         raise NoSuchBoard(f"There is no board {board_id}.")
     if key:
-        existing = await _card_by_key(board_id, key)
+        existing = await _card_by_key(board_id, key, by)
         if existing is not None:
             return existing, False
     if max_open and board.scope != "run" and await live_count(board_id) >= max_open:
@@ -883,7 +945,7 @@ async def add_card(board_id: str, *, title: str, body: str = "", kind: str = "ta
             async with session() as s:
                 s.add(BoardCardDB(
                     tenant_id=tenant, id=card_id, board_id=board_id, kind=kind, title=title, body=body,
-                    status="open", result="", key=key, version=1, created_by=by.to_json(),
+                    status="open", result="", key=_stored_key(key, by), version=1, created_by=by.to_json(),
                     by_person=bool(by.person), run_id=by.run or None, tainted=bool(tainted), event_seq=1,
                     created_at=now, updated_at=now, stage=stage, data=data, owner_id=owner_id or None))
                 await s.flush()
@@ -894,7 +956,7 @@ async def add_card(board_id: str, *, title: str, body: str = "", kind: str = "ta
                     created_at=now))
         except IntegrityError:
             if key:
-                existing = await _card_by_key(board_id, key)
+                existing = await _card_by_key(board_id, key, by)
                 if existing is not None:
                     return existing, False
             if attempt == 2:
