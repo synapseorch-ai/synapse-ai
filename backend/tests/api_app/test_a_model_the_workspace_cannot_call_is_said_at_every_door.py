@@ -132,6 +132,60 @@ class TestTheOneCheck:
         assert refusal is None and note.startswith(SAID)
 
 
+class TestAHostsOwnKeys:
+    """A host that keeps keys outside the engine's settings says which providers have one (`set_keyed_providers`,
+    names only): its keyed provider's model is never told "no key", whether or not that provider's own listing answered.
+    A model the workspace's own choices offer says nothing at all. Self-hosted, which keeps keys in its settings, reads
+    them as before; a hook that cannot be read is self-hosted's behaviour, never a failure."""
+
+    @pytest.fixture(autouse=True)
+    def no_hook(self):
+        yield
+        model_choices.set_keyed_providers(None)
+
+    @staticmethod
+    def _settings(monkeypatch, **keys):
+        from core import config
+
+        monkeypatch.setattr(config, "load_settings", lambda: dict(keys))
+
+    async def test_self_hosted_reads_its_settings_both_ways(self, client, monkeypatch):
+        self._settings(monkeypatch, gemini_key="fixture-gemini-key")
+        assert await model_choices.save_check("gemini-2.0-flash-lite") == (None, None)
+        self._settings(monkeypatch)
+        _refusal, note = await model_choices.save_check("gemini-2.0-flash-lite")
+        assert note.startswith("gemini-2.0-flash-lite can't answer here yet:") and "key is saved" in note
+
+    async def test_a_provider_the_host_says_is_keyed_is_never_told_no_key(self, client, monkeypatch):
+        self._settings(monkeypatch)
+
+        async def keyed():
+            return {"gemini"}
+
+        model_choices.set_keyed_providers(keyed)
+        # Its listing did not answer: the workspace's choices name no gemini model, and still nothing is said.
+        assert await model_choices.save_check("gemini-2.0-flash-lite") == (None, None)
+        _refusal, note = await model_choices.save_check("mistral.mistral-small-latest")
+        assert "Mistral key is saved" in note, "only the providers it names"
+
+    @pytest.mark.parametrize("hook", ["raises", "nothing"])
+    async def test_a_hook_that_cannot_be_read_is_self_hosteds_behaviour(self, client, monkeypatch, hook):
+        self._settings(monkeypatch)
+
+        async def broken():
+            if hook == "raises":
+                raise RuntimeError("store down")
+            return None
+
+        model_choices.set_keyed_providers(broken)
+        _refusal, note = await model_choices.save_check("gemini-2.0-flash-lite")
+        assert "key is saved" in note
+
+    async def test_a_model_the_workspaces_choices_offer_says_nothing(self, client, monkeypatch):
+        self._settings(monkeypatch)
+        assert await model_choices.save_check("claude-haiku-4-5") == (None, None), "offered by the fixture's choices"
+
+
 class TestTheAppAndTheApi:
     async def test_a_save_keeps_the_model_and_says_why_it_cannot_answer(self, client):
         r = await client.post("/api/agents", json=_agent(model=UNSERVED))
