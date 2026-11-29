@@ -73,6 +73,8 @@ async def manager(monkeypatch, boards_on):
     finally:
         m.hold.set()
         await m.stop()
+        if m._fires:  # an occurrence still writing its end, so the store is not closed under it
+            await asyncio.wait(set(m._fires), timeout=10)
 
 
 async def _schedule(sid: str, **extra) -> dict:
