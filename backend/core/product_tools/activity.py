@@ -91,8 +91,10 @@ async def summarise_activity(caller: Any, args: dict[str, Any]) -> dict:
     from core.orchestration.run_view import list_runs
     from core.store import schedules as store
 
+    from core.product_tools import windows
+
     days = _days(args)
-    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)
+    since, said = windows.window(days, windows.zone_of(args))
     names = await _workflow_names()
     rows = [r for r in await list_runs(limit=_WINDOW_RUNS) if _after(r.get("started_at"), since)]
     counts: dict[str, int] = {}
@@ -108,7 +110,7 @@ async def summarise_activity(caller: Any, args: dict[str, Any]) -> dict:
 
     paid = run_cost.total(list((await run_cost.costs(rows)).values()))
     return {
-        "window": f"the last {days} day{'s' if days != 1 else ''} (since {since:%Y-%m-%d %H:%M} UTC)",
+        "window": said,
         "runs": counts,
         "failed": [{"workflow": named(r), "why": r.get("error") or "(no reason was kept)", "run_id": r.get("run_id"),
                     "started_at": r.get("started_at")} for r in rows if r.get("status") == "failed"][:20],
@@ -180,13 +182,24 @@ async def agent_activity(caller: Any, args: dict[str, Any]) -> dict:
 _DAYS = {"days": {"type": "integer", "minimum": 1, "maximum": 90, "description": "How many days back (default 1)."}}
 
 
+def _timezone_input() -> dict:
+    from core.product_tools.windows import TIMEZONE_INPUT
+
+    return dict(TIMEZONE_INPUT)
+
+
+_TIMEZONE = _timezone_input()
+
+
 def entries() -> list[ProductTool]:
     return [
         ProductTool(
             name="summarise_activity",
-            description=("What happened in this workspace over the last `days` days (default 1, today): workflow "
-                         "runs by status, each failure and why, what waits on a person, schedules that ran, cost."),
-            input_schema={"type": "object", "properties": dict(_DAYS)},
+            description=("What happened in this workspace over a window of `days` days (default 1): workflow runs by "
+                         "status, each failure and why, what waits on a person, schedules that ran, cost. A run counts "
+                         "on the day it started. With `timezone`, a day is the person's own from midnight; without "
+                         "it, the window is rolling. Its `window` says which, in words to use as they are."),
+            input_schema={"type": "object", "properties": {**_DAYS, "timezone": _TIMEZONE}},
             handler=summarise_activity, kind="read", area="activity"),
         ProductTool(
             name="agent_activity",

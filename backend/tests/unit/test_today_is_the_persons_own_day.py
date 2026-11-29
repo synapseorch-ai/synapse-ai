@@ -82,6 +82,10 @@ class TestTheReads:
         midnight = dt.datetime.combine(now.astimezone(dt.timezone(dt.timedelta(hours=5, minutes=30))).date(),
                                        dt.time(0), tzinfo=dt.timezone(dt.timedelta(hours=5, minutes=30)))
         before, after = midnight - dt.timedelta(minutes=5), midnight + dt.timedelta(minutes=5)
+        from core.store.resources import save_orchestration
+        from tests._fakes.seed import make_orchestration
+
+        await save_orchestration(make_orchestration(id="orch_x", name="Courier chaser"))
         for run_id, started in (("run_before_midnight", before), ("run_after_midnight", after)):
             stamp = started.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             await SharedState(OrchestrationRun(
