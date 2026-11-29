@@ -1,5 +1,5 @@
 {
- "commit": "6a91a0741fbb2a6fb7890f12d7ba2248fa6ffc4f",
+ "commit": "7540e43313be3d538f25b97c5f2f4fbbb6099e10",
  "pages": [
   {
    "description": "AI automation without the surprises. Describe a recurring job in plain words, and get a workflow you can read, that runs the same way every time and checks with you before anything goes out.",
@@ -2759,7 +2759,7 @@
     },
     {
      "anchor": "fields",
-     "excerpt": "| Field | Description | |---|---| | Name | Tool identifier (e.g. calculateroi); self-hosted, System Name (Snake Case) | | General Name | Self-hosted only: a human-friendly name | | Description | What the tool does and when to use it; self-hosted, Description (For AI) | | Input schema | The arguments (same format as REST API tools); self-hosted, Input Schema (JSON) | | Code | Python code that runs…",
+     "excerpt": "| Field | Description | |---|---| | Name agents use | Tool identifier (e.g. calculateroi); on Cloud, Name. A saved tool's never changes when its Name does | | Name | Self-hosted only: a human-friendly name. On a new tool, it fills in Name agents use as you type, until you type your own there (since 2.2.0) | | Description | What the tool does and when to use it; self-hosted, Description (For AI) |…",
      "heading": "Fields"
     },
     {
@@ -2823,7 +2823,7 @@
     },
     {
      "anchor": "fields",
-     "excerpt": "| Field | Description | |---|---| | General Name | Self-hosted only. Human-friendly name (e.g. Process Orders) | | Name | Tool identifier the agent sees (e.g. processorders); self-hosted, System Name (Snake Case) | | Description | Self-hosted, Description (For AI). What the tool does and critical rules — the agent reads this to decide when to call it | | Method | POST, GET, PUT or DELETE, and on…",
+     "excerpt": "| Field | Description | |---|---| | Name | Self-hosted only. Human-friendly name (e.g. Process Orders). On a new tool, it fills in Name agents use as you type, until you type your own there (since 2.2.0) | | Name agents use | Tool identifier the agent sees (e.g. processorders); on Cloud, Name. A saved tool's never changes when its Name does: agents and workflows call the tool by it | |…",
      "heading": "Fields"
     },
     {
@@ -4942,7 +4942,7 @@
    "sections": [
     {
      "anchor": "",
-     "excerpt": "A workspace on SynapseOrch Cloud has two balances, kept apart and never combined: | Balance | Pays for | Comes from | |---|---|---| | Execution credits | Running workflows: each step a run takes | Your plan, each month; and credits you buy | | Model wallet | SynapseOrch's own models: tokens, plus searches and scanned pages for Knowledge | Dollars you add, and a $2 monthly model allowance on every…",
+     "excerpt": "A workspace on SynapseOrch Cloud has two balances, kept apart and never combined: | Balance | Pays for | Comes from | |---|---|---| | Execution credits | Running workflows: each step a run takes | Your plan, each month; and credits you buy | | Model wallet | SynapseOrch's own models: tokens, plus searches and scanned pages for Knowledge | Dollars you add, and each plan's monthly model allowance…",
      "heading": ""
     },
     {
@@ -4962,7 +4962,7 @@
     },
     {
      "anchor": "the-free-plans-model-grant",
-     "excerpt": "Every plan, Free included, comes with a $2.00 monthly model allowance of SynapseOrch models, so you can try them without a card. It pays for any model offered, before your balance, and does not roll over. A balance you buy works on any model too.",
+     "excerpt": "Every plan comes with a monthly model allowance of SynapseOrch models: $2 on Free, so you can try them without a card, then $5 on Solo, $20 on Team, $40 on Growth and $75 on Business. It pays for any model offered, before your balance, and does not roll over. In a paid plan's first month you also get half of what you paid back as AI usage. A balance you buy works on any model too.",
      "heading": "The monthly model allowance"
     },
     {
@@ -5431,6 +5431,11 @@
      "anchor": "cron-schedules",
      "excerpt": "Use standard 5-field cron syntax for precise timing. In the form, pick a Quick preset — every day, every weekday, every Monday, Saturday or Sunday, or the 1st of the month — and an At hour, on your own clock (At hour (Kolkata time)), or choose Custom expression and type your own. A schedule made in the form runs on your browser's time zone, and the form says the cron back in words on that clock.…",
      "heading": "Cron schedules"
+    },
+    {
+     "anchor": "heartbeat",
+     "excerpt": "Since 2.2.0, a schedule can wait for work. Open its drawer and, under Heartbeat, turn on Run only when there's work: At each time it checks its board and starts a run only while a task is open, so a quiet day costs nothing. With nothing open, the time passes with no run, no log and no model call. The boards it checks are the ones its run works on: - An agent's schedule: the agent's own schedule…",
+     "heading": "A heartbeat: run only when there's work"
     },
     {
      "anchor": "what-happens-when-a-schedule-fires",
