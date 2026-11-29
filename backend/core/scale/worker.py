@@ -1642,6 +1642,12 @@ async def worker_startup(ctx: dict) -> None:
     from core.notifications import hub as notification_hub
     notification_hub.share(redis, listen=False)
 
+    # A task an agent adds here wakes the heartbeats that work its board: brought to now in the shared store, and
+    # told to the API server's scheduler, which starts them at once (F1769). The scheduler runs there, not here.
+    from core.boards import heartbeat as board_heartbeat
+    from core.scale import schedule_wake
+    board_heartbeat.install(on_woken=schedule_wake.publisher(redis))
+
     # Settings come from the store, per job, for the tenant in context.
     # Nothing is written to the process environment: a provider key there is
     # readable in /proc/<pid>/environ and inherited by every stdio MCP server
