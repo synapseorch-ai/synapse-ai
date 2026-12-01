@@ -39,8 +39,9 @@ TOPICS: dict[str, str] = {
                  "too, each with its id, what it is (note, file, page) and whether its text can be edited (F1258)",
     "evals": "evals: each workflow a rubric scores, its golden sets and its latest scores and regressions; with "
              "`name`, that workflow's eval in full (its rubric, recent scores, golden sets and their last runs)",
-    "usage": "what the workspace spent over the last `days` days, as the Usage screen totals it: the whole (runs, "
-             "chats with agents, voice, embeddings), by agent and by model, and what each workflow's runs used",
+    "usage": "what the workspace spent over `days` days (default 7, today included), as the Usage screen totals "
+             "it: the whole (runs, chats with agents, voice, embeddings), by agent and by model, and what each "
+             "workflow's runs used",
     "plan": "the plan this workspace is on and the credits and model money left",
     "models": "the default model, the builder's models, and which providers have a key (never the key)",
     "variables": "the workspace's variables by name, each with the `{{ global.x }}` that uses it in a step (never "
@@ -61,8 +62,9 @@ TOPICS: dict[str, str] = {
     "tool": "one custom tool by `name`: a Python tool's code (to quote exactly in a change's edits), its inputs and "
             "the variables it reads by name; an HTTP tool's method, address and inputs (never its headers or key)",
     # What happened, not only what is set up (ASSIST1, D291).
-    "today": "what happened over the last `days` days (default 1, today): runs by status, each failure and why, "
-             "what waits on a person, schedules that ran, cost",
+    "today": "what happened today, the person's own day (or over `days` days, today included): runs by status, "
+             "each failure and why, what waits on a person, schedules that ran, cost; its `window` says the day in "
+             "their time, in words to use as they are",
     "run": "one run step by step, with the start of what each step wrote: `run_id`, or `name` for that workflow's "
            "latest run, or neither for the latest run that failed. 'Did it finish', 'what did it do', 'why did it "
            "fail': a failed or stopped run carries `failure`, code's reading of it (the step, its error, its class "
@@ -241,7 +243,7 @@ SCHEMA = {
                 "name": {"type": "string", "description": "Only things whose name contains this (any topic)."},
                 "status": {"type": "string", "description": "runs: only this status, e.g. failed."},
                 "days": {"type": "integer", "description": "usage (default 7) and today (default 1): how many "
-                                                           "days back."},
+                                                           "days, today included, on the person's own clock."},
                 "run_id": {"type": "string", "description": "run: the run to read."},
                 "limit": {"type": "integer", "description": "runs: how many (default 20, at most 100)."},
             },
@@ -520,15 +522,18 @@ async def _usage(args: dict) -> dict:
     from core.product_tools import run_cost
 
     days = max(1, min(int(args.get("days") or 7), 90))
-    by_agent = await _product_read("get_usage", {"by": "agent", "days": days})
+    by_agent = await _product_read("get_usage", await _zoned({"by": "agent", "days": days}))
     if "error" in by_agent:
         return by_agent
-    by_model = await _product_read("get_usage", {"by": "model", "days": days})
+    by_model = await _product_read("get_usage", await _zoned({"by": "model", "days": days}))
 
     def money(row: dict) -> dict:
         return {"cost_usd": row["cost_usd"], **({"charged_usd": row["charged_usd"]} if "charged_usd" in row else {})}
 
-    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).isoformat()
+    # The same window as the spend beside it (F1770): the person's own days when their zone is known.
+    from core.product_tools import windows
+
+    since = windows.window(days, await _person_zone())[0].isoformat()
     workflows = await _workflow_names()
     rows = [r for r in await list_runs(limit=1000) if (r.get("started_at") or "") >= since]
     paid = await run_cost.costs(rows)
@@ -548,7 +553,7 @@ async def _usage(args: dict) -> dict:
             "total": by_agent.get("total") or {},
             "by_agent": [{"agent": r["key"], "calls": r["calls"], **money(r)} for r in by_agent.get("rows") or []][:10],
             "by_model": [{"model": r["key"], "calls": r["calls"], **money(r)} for r in by_model.get("rows") or []][:10],
-            "window": f"the last {days} days (since {since[:10]})", "note": note}
+            "window": by_agent.get("window") or f"the last {days} days (since {since[:10]})", "note": note}
 
 
 async def _plan(args: dict) -> dict:
@@ -690,8 +695,24 @@ async def _product_read(name: str, args: dict) -> dict:
     return result if isinstance(result, dict) else {"items": result}
 
 
+async def _person_zone() -> str | None:
+    """The time zone of the person Synapse AI's run works for, as their browser gave it (F948), so "today" is their
+    own day (F1770); None outside such a run, and a read then says its rolling window as one."""
+    from core.builder_access import _run_of
+    from core.builder_tools import _current_run
+
+    run = await _run_of(_current_run.get() or None)
+    zone = ((run.shared_state or {}) if run is not None else {}).get("person_timezone")
+    return zone if isinstance(zone, str) and zone.strip() else None
+
+
+async def _zoned(args: dict) -> dict:
+    zone = await _person_zone()
+    return {**args, "timezone": zone} if zone else args
+
+
 async def _today(args: dict) -> dict:
-    return await _product_read("summarise_activity", {"days": args.get("days") or 1})
+    return await _product_read("summarise_activity", await _zoned({"days": args.get("days") or 1}))
 
 
 async def _agent_activity(args: dict) -> dict:

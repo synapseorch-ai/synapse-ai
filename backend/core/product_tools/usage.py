@@ -10,9 +10,10 @@ by default; cloud's are its own (`set_usage_source`).
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from typing import Any, Awaitable, Callable
 
+from core.product_tools import windows
 from core.product_tools.errors import ToolRefusal
 from core.product_tools.registry import ProductTool
 from core.product_tools.roles import Role
@@ -79,7 +80,7 @@ async def _usage(caller: Any, args: dict[str, Any]) -> dict:
     except (TypeError, ValueError):
         raise ToolRefusal("`days` is a whole number of days.") from None
     days = max(1, min(days, MAX_DAYS))
-    since = datetime.now(timezone.utc) - timedelta(days=days)
+    since, said = windows.window(days, windows.zone_of(args))
     rows = await (_source or _from_the_log)(since, by)
     if by == "agent":
         names = await _agent_names()
@@ -93,7 +94,9 @@ async def _usage(caller: Any, args: dict[str, Any]) -> dict:
         # What the host took for its own models: a fact, kept apart from the estimate (cloud's ledger).
         total["charged_usd"] = round(sum(r.get("charged_usd") or 0.0 for r in rows), 6)
         note += " charged_usd is what was charged for Synapse's own models; the two are never added."
-    return {"window": f"the last {days} day{'s' if days != 1 else ''} (since {since:%Y-%m-%d %H:%M} UTC)",
+    if by == "day":
+        note += " Each day row is its date in UTC."
+    return {"window": said,
             "by": by, "rows": rows, "total": total, "note": note}
 
 
@@ -101,12 +104,15 @@ def entries() -> list[ProductTool]:
     return [ProductTool(
         name="get_usage",
         description=(
-            "What this workspace spent on models over the last N days (default 7, at most 90): estimated dollars, "
-            "tokens in and out, and model calls, summed by day, agent or model, with the total."
+            "What this workspace spent on models over a window of N days (default 7, at most 90): estimated dollars, "
+            "tokens in and out, and model calls, summed by day, agent or model, with the total. With `timezone`, a "
+            "day is the person's own from midnight; without it, the window is rolling. Its `window` says which, in "
+            "words to use as they are."
         ),
         input_schema={"type": "object", "properties": {
             "days": {"type": "integer", "minimum": 1, "maximum": MAX_DAYS, "description": "How many days back."},
             "by": {"type": "string", "enum": list(GROUPS), "description": "How to group it (default day)."},
+            "timezone": dict(windows.TIMEZONE_INPUT),
         }},
         handler=_usage, kind="read", area="usage", min_role=Role.VIEWER, scope="read", idempotent=True,
     )]

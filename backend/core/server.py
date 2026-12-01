@@ -918,6 +918,11 @@ async def lifespan(app: FastAPI):
             schedule_manager = ScheduleManager()
             await schedule_manager.start(server_module=_self_module)
             app.state.schedule_manager = schedule_manager
+            # In scale mode a task an agent adds on a worker wakes its heartbeat there; the worker says so over Redis,
+            # and this scheduler starts it at once (F1769).
+            if getattr(app.state, "redis", None) is not None:
+                from core.scale import schedule_wake
+                app.state.schedule_wake_listener = schedule_wake.listen(app.state.redis, schedule_manager.wake)
             print("Schedule manager started.")
         except Exception as e:
             print(f"Warning: Failed to start schedule manager: {e}")
@@ -957,6 +962,9 @@ async def lifespan(app: FastAPI):
                 await messaging_manager.stop_all()
             except Exception as e:
                 print(f"Warning: Messaging manager shutdown error: {e}")
+        listener = getattr(app.state, "schedule_wake_listener", None)
+        if listener is not None:
+            listener.cancel()
         if schedule_manager:
             try:
                 await schedule_manager.stop()

@@ -216,14 +216,30 @@ class ScheduleManager:
         self._boards_swept = float("-inf")
         #: Heartbeats running now (F1727): one never runs twice at once, so a check due mid-run waits for it.
         self._beating: set[str] = set()
+        #: Schedules being fired now, from the moment one is started until its occurrence ends (F1768). Taken
+        #: before the first await, so a tick a wake brings never starts one a tick before it is still starting.
+        self._firing: set[str] = set()
+        #: Of those, the ones a new task woke while they fired: each goes again as soon as it ends (F1768).
+        self._woken_while_firing: set[str] = set()
+        #: Set by a wake: the loop ticks now rather than at its interval (F1768).
+        self._woken = asyncio.Event()
+        self._fires: set[asyncio.Task] = set()
+
+    def wake(self, schedule_ids: list[str] | None = None) -> None:
+        """Tick now: a new task brought these schedules' next check to now (F1768). Never waits, since it is told
+        from inside a card's add. One that is firing goes again when it ends, if a task is still open then."""
+        for schedule_id in schedule_ids or ():
+            if schedule_id in self._firing:
+                self._woken_while_firing.add(schedule_id)
+        self._woken.set()
 
     async def start(self, server_module) -> None:
         """Called from server lifespan. Evaluates overdue schedules and starts the loop."""
         self._server_module = server_module
         self._running = True
-        # A task added to a board wakes the heartbeats that work it (F1727).
+        # A task added to a board wakes the heartbeats that work it (F1727), and starts them now (F1768).
         from core.boards import heartbeat
-        heartbeat.install()
+        heartbeat.install(on_woken=self.wake)
         # Handle any schedules that were overdue while the server was offline
         try:
             await self._on_startup()
@@ -274,16 +290,42 @@ class ScheduleManager:
 
     async def _loop(self) -> None:
         while self._running:
-            await asyncio.sleep(_TICK_INTERVAL)
+            # The interval, or sooner when a new task woke a heartbeat (F1768): the same tick either way.
+            try:
+                await asyncio.wait_for(self._woken.wait(), _TICK_INTERVAL)
+            except TimeoutError:
+                pass
+            self._woken.clear()
             try:
                 await self._tick()
             except Exception as e:
                 logger.warning("[Scheduler] Tick error: %s", e)
 
+    def _start(self, schedule_id: str) -> None:
+        """Fire one occurrence, unless it is firing already: the claim is taken here, before anything waits, so two
+        ticks close together (a wake's and the interval's) start it once (F1768)."""
+        if schedule_id in self._firing:
+            return
+        self._firing.add(schedule_id)
+        task = asyncio.create_task(self._fire(schedule_id))
+        # A task nobody references can be collected mid-run.
+        self._fires.add(task)
+        task.add_done_callback(self._fires.discard)
+
+    async def _fire(self, schedule_id: str) -> None:
+        try:
+            await self._execute_schedule(schedule_id)
+        finally:
+            self._firing.discard(schedule_id)
+            if schedule_id in self._woken_while_firing:
+                # A task came while it fired: it is due again, and its own check says whether anything is open.
+                self._woken_while_firing.discard(schedule_id)
+                self._woken.set()
+
     async def _tick(self) -> None:
         """Fire any schedules whose next_run_at has arrived."""
         for s in await schedule_store.due(_utc_now()):
-            asyncio.create_task(self._execute_schedule(s["id"]))
+            self._start(s["id"])
         try:
             await self._expire_parked_approvals()
         except Exception as e:  # noqa: BLE001 — a failed sweep is retried next tick
@@ -356,7 +398,7 @@ class ScheduleManager:
                 # Never scheduled before -- compute next_run_at
                 if s.get("schedule_type") == "interval":
                     # Interval with no history → run immediately then set interval from now
-                    asyncio.create_task(self._execute_schedule(s["id"]))
+                    self._start(s["id"])
                 else:
                     # Cron with no history → compute from now, no immediate run
                     await schedule_store.set_next_run(s["id"], compute_next_run(s, now))
@@ -375,12 +417,12 @@ class ScheduleManager:
             stype = s.get("schedule_type", "interval")
             if stype == "interval":
                 # Always catch up overdue interval schedules
-                asyncio.create_task(self._execute_schedule(s["id"]))
+                self._start(s["id"])
             else:
                 # Cron -- apply policy
                 policy = s.get("missed_run_policy", "skip")
                 if policy == "run_immediately":
-                    asyncio.create_task(self._execute_schedule(s["id"]))
+                    self._start(s["id"])
                 else:
                     # Skip: just recalculate next_run_at from now
                     next_dt = compute_next_run(s, now)

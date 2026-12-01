@@ -51,13 +51,17 @@ _SCHEMAS: dict[str, tuple[str, dict[str, Any]]] = {
     ),
     "board_add": (
         "Add a card to a board: a task (work for someone to claim and finish) or a note (information for "
-        "others). Give a key, such as a bug's id, so the same thing is never added twice: adding a key that is "
-        "already on the board returns that card instead.",
+        "others). Give a key naming the task, such as chase-courier-HP-20511, so you never add the same task "
+        "twice: adding a key you used before on that board returns your earlier card instead. Another agent's "
+        "card with the same key never stops yours.",
         {"type": "object", "properties": {
             "title": {"type": "string", "description": "One line, at most 200 characters."},
             "kind": {"type": "string", "enum": ["task", "note"], "description": "Default: task."},
             "body": {"type": "string", "description": "The detail, at most 4,000 characters."},
-            "key": {"type": "string", "description": "Your id for the thing the card is about."},
+            "key": {"type": "string", "description": (
+                "Your own id for this card's task, such as chase-courier-HP-20511: name the task, not only the order "
+                "or thing it is about. Adding it again finds your own earlier card; another agent's card never stops "
+                "yours.")},
             "board": _BOARD_ARG,
         }, "required": ["title"]},
     ),
@@ -255,8 +259,8 @@ async def digest(turn: TurnBoards, *, turns_left: int | None = None) -> Digest:
         if len(shown) + len(todo) < len(cards) or board.board_id in rows.more:
             rest.append("  (more open cards: board_list)")
     for board in turn.add_only():
-        rest.append(f"Shared board '{board.name}': you may add cards only (board_add). Give each card a key: a key "
-                    "already on the board is never added twice, so there is no need to check first.")
+        rest.append(f"Shared board '{board.name}': you may add cards only (board_add). Give each card a key naming "
+                    "its task: you never add the same task twice, so there is no need to check first.")
     return Digest(text="\n".join(lines + first + rest), tainted=tainted)
 
 
@@ -275,7 +279,7 @@ def _add_only(labels: str) -> str:
     """What an add-only agent is told when it reaches for more: what it may do instead, not only what it may not.
     gpt-4.1-mini, refused a check for duplicates, would not add at all and asked a person (F557)."""
     return (f"This agent may only add cards to {labels}: it cannot list or read them. Add each one with board_add "
-            "and a key; a key already on the board is never added twice, so there is no need to check first.")
+            "and a key naming its task; you never add the same task twice, so there is no need to check first.")
 
 
 def _refused(text: str) -> Outcome:
@@ -355,11 +359,12 @@ async def _run(name: str, args: dict[str, Any], turn: TurnBoards, *, tainted: bo
             _saw(turn, [card], full=True)  # it wrote the text: it may edit it
             text = f"Added {card.id} ({card.kind}) to {board.label}."
             return Outcome(observation=text, preview=text)
-        if board.access != "work":  # an add-only board shows nothing of its cards
-            text = f"Already on {board.label} as {card.id} ({_status(card, turn)}): not added again."
+        # A key is the adder's own (F1764): this is a card this agent added before, which it may know of.
+        if board.access != "work":  # an add-only board shows nothing of others' cards
+            text = f"You added this before: it is on {board.label} as {card.id} ({_status(card, turn)}). Not added again."
             return Outcome(observation=text, preview=text)
         _saw(turn, [card])
-        text = f"Already on {board.label}, not added again:\n{_line(card, turn)}\nRead it with board_read."
+        text = f"You added this before, not added again:\n{_line(card, turn)}\nRead it with board_read."
         return Outcome(observation=text, preview=text.split("\n", 1)[0], tainted=card.tainted)
 
     if not turn.work():

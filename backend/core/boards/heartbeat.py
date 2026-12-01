@@ -12,14 +12,20 @@ run cannot see:
 * of the shared boards, the oldest three as a turn has them, and only those it may `work` (claim): a board it may
   only add to is not its work.
 
-A task added to one of them brings a woken heartbeat's next check to now (`wake_on_new_task`, on by default), so it
-runs on the scheduler's next tick, not at its interval. The scheduler installs the wake at start (`install`); a
-host that fires schedules its own way installs it there, and is told of the new time through the schedule store's
-save observer.
+A task added to one of them brings a woken heartbeat's next check to now (`wake_on_new_task`, on by default), and
+tells the scheduler, which starts it at once through its tick's own path rather than on its next tick (F1768). The
+scheduler installs the wake at start (`install`); a host that fires schedules its own way installs it there, and is
+told of the new time through the schedule store's save observer.
+
+A card the heartbeat's own run adds never wakes that same heartbeat (F1768): its run is the schedule's conversation,
+`schedule_<id>`, for an agent and for a workflow's steps alike. A run that leaves itself a task would otherwise start
+again the moment it ended, and again, up to its daily limit. Such a card is still work: the heartbeat runs at its own
+time while it is open, as before, and it wakes every other heartbeat that works the board.
 """
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -27,6 +33,13 @@ from core.boards.config import boards_enabled
 from core.store import boards as store
 
 logger = logging.getLogger(__name__)
+
+#: Told the ids `wake_for` brought forward, so the scheduler starts them now (F1768). None: only moved.
+_on_woken: Callable[[list[str]], None] | None = None
+
+
+def _added_by_its_own_run(card: store.Card, schedule: dict[str, Any]) -> bool:
+    return (card.created_by or {}).get("session") == f"schedule_{schedule['id']}"
 
 
 def waits_for_work(schedule: dict[str, Any]) -> bool:
@@ -78,41 +91,53 @@ async def has_work(schedule: dict[str, Any]) -> bool:
 async def to_wake(board: store.Board, card: store.Card, schedules: list[dict[str, Any]] | None = None, *,
                   now: datetime | None = None) -> list[dict[str, Any]]:
     """The heartbeats `card` (a task just added to `board`) should wake: on, waiting for work, woken by a new task,
-    working `board`, and not already due. It only reads: no schedule is moved and no job is armed, so a host that
-    fires schedules its own way wakes each one as it does (`wake_for` is this engine's way). `schedules` are the
-    tenant's, or read from the store when not given. A run's own task list and Synapse AI's board are no schedule's
-    work."""
+    working `board`, not its own run's card, and not already due. It only reads: no schedule is moved and no job is
+    armed, so a host that fires schedules its own way wakes each one as it does (`wake_for` is this engine's way).
+    `schedules` are the tenant's, or read from the store when not given. A run's own task list and Synapse AI's
+    board are no schedule's work."""
+    return [s for s, due in await _woken_by(board, card, schedules, now=now) if not due]
+
+
+async def _woken_by(board: store.Board, card: store.Card, schedules: list[dict[str, Any]] | None = None, *,
+                    now: datetime | None = None) -> list[tuple[dict[str, Any], bool]]:
+    """Each heartbeat the card wakes, and whether it is already due."""
     from core.store import schedules as schedule_store
 
     if card.kind != "task" or board.scope in ("run", "assistant") or not boards_enabled():
         return []
     now = now or datetime.now(timezone.utc)
-    out: list[dict[str, Any]] = []
+    out: list[tuple[dict[str, Any], bool]] = []
     for schedule in (await schedule_store.load() if schedules is None else schedules):
         if not (schedule.get("enabled") and waits_for_work(schedule)
                 and schedule.get("wake_on_new_task", True) is not False):
             continue
+        if _added_by_its_own_run(card, schedule):
+            continue
         if board.id not in await work_board_ids(schedule):
             continue
         due = schedule.get("next_run_at")
-        if due and datetime.fromisoformat(due.replace("Z", "+00:00")) <= now:
-            continue  # already due: the next tick runs it
-        out.append(schedule)
+        out.append((schedule, bool(due and datetime.fromisoformat(due.replace("Z", "+00:00")) <= now)))
     return out
 
 
 async def wake_for(board: store.Board, card: store.Card) -> list[str]:
-    """Bring forward each heartbeat `to_wake` names to now, telling the schedule store's save observer. The ids
-    brought forward."""
+    """Bring forward each heartbeat `to_wake` names to now, telling the schedule store's save observer, and tell the
+    scheduler to start them now (F1768). One already due is told too, unmoved: it may be starting this moment, before
+    its start moves it on, and then it goes once more after, if the task is still open. The ids brought forward."""
     from core.store import schedules as schedule_store
 
     now = datetime.now(timezone.utc)
     woken: list[str] = []
-    for schedule in await to_wake(board, card, now=now):
-        await schedule_store.bring_forward(schedule, now)
-        woken.append(schedule["id"])
+    told: list[str] = []
+    for schedule, due in await _woken_by(board, card, now=now):
+        if not due:
+            await schedule_store.bring_forward(schedule, now)
+            woken.append(schedule["id"])
+        told.append(schedule["id"])
     if woken:
         logger.info("[Heartbeat] a new task on board %s woke %s", board.id, ", ".join(woken))
+    if told and _on_woken is not None:
+        _on_woken(told)
     return woken
 
 
@@ -121,10 +146,15 @@ async def _on_task_added(board: store.Board, card: store.Card) -> None:
     await wake_for(board, card)
 
 
-def install() -> None:
-    """Wake heartbeats when a task is added: the scheduler calls this at start."""
+def install(on_woken: Callable[[list[str]], None] | None = None) -> None:
+    """Wake heartbeats when a task is added: the scheduler calls this at start, with what starts the woken ones now.
+    It must not wait: it is told from inside the card's add."""
+    global _on_woken
+    _on_woken = on_woken
     store.set_task_added_observer(_on_task_added)
 
 
 def uninstall() -> None:
+    global _on_woken
+    _on_woken = None
     store.set_task_added_observer(None)

@@ -8,7 +8,7 @@ catalog and its people's own keys). A list that cannot be read is None, and then
 """
 from __future__ import annotations
 
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
 from core.log import get_logger
 
@@ -91,6 +91,28 @@ def set_closed_providers(names: dict[str, str] | None) -> None:
     _closed = dict(names or {})
 
 
+#: `fn() -> {provider id, …}`: the providers with a key saved for this workspace, by name only, never a key. A host that
+#: keeps a workspace's keys outside the engine's settings (cloud's own key store) says which; without one, or when it
+#: cannot be read, the engine's settings decide, as self-hosted keeps its keys there.
+Keyed = Callable[[], Awaitable[Any]]
+_keyed: Keyed | None = None
+
+
+def set_keyed_providers(fn: Keyed | None) -> None:
+    global _keyed
+    _keyed = fn
+
+
+async def _keyed_now() -> set[str]:
+    if _keyed is None:
+        return set()
+    try:
+        return {str(p) for p in (await _keyed() or ())}
+    except Exception:  # noqa: BLE001 — not read: the engine's settings decide, as self-hosted
+        _log.warning("the host's keyed providers were not read", exc_info=True)
+        return set()
+
+
 async def _names(models: list[str]) -> dict[str, str]:
     """Each model as a person reads it: "Claude Haiku 5.5 (synapse.claude-haiku-5-5)" where its name is known, else
     its id."""
@@ -150,6 +172,10 @@ async def _said(models: list[str]) -> dict[str, tuple[str | None, bool]]:
             out[model] = (f"{names.get(model, model)} isn't available on {_closed[provider]} yet, so it can't answer "
                           f"here.{pick} leave the model out for the workspace's default.", True)
             continue
+        if found is not None and offers(found, model):
+            # The workspace's own choices offer it (its key, address or sign-in is there): nothing to say.
+            out[model] = (None, False)
+            continue
         retired = model_availability.retired_for(provider)
         _kept, left = model_availability.gone_from([model], {**retired, **gone})
         if left:
@@ -158,6 +184,12 @@ async def _said(models: list[str]) -> dict[str, tuple[str | None, bool]]:
             out[model] = (f"{names.get(model, model)} can't answer here: {reason}", False)
             continue
         open_ones.append(model)
+    if open_ones:
+        # A provider the host says has a key here is never told "no key", whether or not its listing answered.
+        keyed = await _keyed_now()
+        for model in [m for m in open_ones if detect_provider_from_model(m) in keyed]:
+            out[model] = (None, False)
+        open_ones = [m for m in open_ones if detect_provider_from_model(m) not in keyed]
     if open_ones:
         try:
             from core.config import load_settings
