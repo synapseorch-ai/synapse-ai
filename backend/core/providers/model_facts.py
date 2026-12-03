@@ -101,6 +101,7 @@ def _unknown(prefix: str, family: str) -> Row:
 
 _CLAUDE = "https://platform.claude.com/docs/en/about-claude/models/overview"
 _NOVA = "https://docs.aws.amazon.com/nova/latest/userguide/what-is-nova.html"
+_ERGO = "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html"
 _GEMINI = "https://ai.google.dev/gemini-api/docs/models/"
 _LLAMA31 = "https://www.llama.com/docs/model-cards-and-prompt-formats/llama3_1/"
 _LLAMA32 = "https://www.llama.com/docs/model-cards-and-prompt-formats/llama3_2/"
@@ -146,6 +147,8 @@ ROWS: tuple[Row, ...] = (
     _tier("nova-premier", "nova", 4, (1,), False, _NOVA), _tier("nova-pro", "nova", 3, (1,), False, _NOVA),
     _tier("nova-lite", "nova", 2, (1,), True, _NOVA), _tier("nova-micro", "nova", 1, (1,), True, _NOVA),
     _tier("nova-2-lite", "nova", 2, (2,), True, _NOVA),
+    # Amazon's open weights: Ergo 1.0 is a mixture of experts, 1.1 trillion parameters with 55 billion active (its card).
+    _sized("ergo-1", "ergo", 1100.0, 55.0, dense=False, source=_ERGO),
     # Meta: Llama 3.x is dense (its paper); Llama 4 is a mixture of experts. Bedrock spells 3.1 `llama3-1-`, a
     # platform `llama-3-1-`.
     *(_sized(p, "llama", 8.0, dense=True, source=_LLAMA31) for p in ("llama3-1-8b", "llama-3.1-8b", "llama-3-1-8b")),

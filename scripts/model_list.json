@@ -528,6 +528,8 @@
   "claude-3-5-haiku-20241022": "not in the source at this commit",
   "grok-3": "not in the source at this commit",
   "grok-3-mini": "not in the source at this commit",
+  "bedrock.global.amazon.ergo-1.0": "not in the source at this commit",
+  "bedrock.us.amazon.ergo-1.0": "not in the source at this commit",
   "zai.glm-5.3-flashx": "not in the source at this commit",
   "minimax.MiniMax-M2.7": "not in the source at this commit",
   "minimax.MiniMax-M2.7-highspeed": "not in the source at this commit"

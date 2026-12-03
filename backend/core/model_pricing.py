@@ -71,6 +71,17 @@ DEFAULT_MODEL_PRICING: dict[str, dict] = {
     },
     "claude-sonnet-5-5": {"provider": "anthropic", "input_per_1m": 2, "output_per_1m": 10},
     "claude-haiku-5-5": {"provider": "anthropic", "input_per_1m": 0.1, "output_per_1m": 0.5},
+    # Amazon Ergo 1.0 on Bedrock: its model card and AWS's price file (Standard tier), read 2026-12-03 (F1772). It is
+    # reached only through a cross-Region profile, and the US one costs 10% more than the global one. A cache write
+    # holds for 30 minutes.
+    "bedrock.global.amazon.ergo-1.0": {
+        "provider": "bedrock", "input_per_1m": 1.0, "output_per_1m": 3.0, "cache_read_per_1m": 0.03,
+        "cache_write_per_1m": 1.25,
+    },
+    "bedrock.us.amazon.ergo-1.0": {
+        "provider": "bedrock", "input_per_1m": 1.1, "output_per_1m": 3.3, "cache_read_per_1m": 0.033,
+        "cache_write_per_1m": 1.375,
+    },
     # The hosted OpenAI-style providers (PROV1, D245), keyed by the routed id.
     # NVIDIA's hosted catalogue is a free trial with no per-token price, and
     # OpenRouter prices every model itself (its /models says), so neither has
