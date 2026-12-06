@@ -14529,6 +14529,8 @@ async def check_workflowlistunknown(browser) -> str:
         for case, answer in (("held", _answer([], hold=4.0)), ("failed", _answer({"detail": "boom"}, status=500))):
             ctx = await browser.new_context(viewport={"width": WIDE[0], "height": WIDE[1]})
             await ctx.route("**/api/orchestrations/runs?limit=200", answer)
+            # The screen opens on Active runs while one is live or waits on a person, as a run left on the store may.
+            await ctx.route("**/api/orchestrations/runs", _answer([]))
             page = await ctx.new_page()
             try:
                 await page.goto(f"{APP}/workflows", wait_until="domcontentloaded")
