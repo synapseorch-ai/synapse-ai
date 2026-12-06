@@ -18,7 +18,8 @@ import { type ReactNode, useMemo } from 'react';
 
 import { cn } from '@/lib/cn';
 
-import { money, type Clock, type RunBucket } from './model';
+import { type Clock, type RunBucket } from './model';
+import { RunCost } from './RunCost';
 import { ROW_CURRENT } from './DetailHead';
 import { RUN_DOT } from './RunList';
 import { Took, useClock, When } from './When';
@@ -143,7 +144,8 @@ function Row({
     if (row.nested) facts.push('Nested run');
     if (bucket && bucket !== 'completed') facts.push(word);
     if (run?.startedAt) facts.push(<span className="tabular-nums"><Took start={run.startedAt} end={run.endedAt} /></span>);
-    if (run && run.costUsd !== undefined) facts.push(<span className="tabular-nums" title={run.costHint}>{money(run.costUsd)}</span>);
+    // An open run's is what it has spent so far, and says so (F1775).
+    if (run && run.costUsd !== undefined) facts.push(<span className="tabular-nums" title={run.costHint}><RunCost run={run} /></span>);
     if (row.sizeBytes != null) facts.push(<span className="tabular-nums">{logSize(row.sizeBytes)}</span>);
     return (
         <li
@@ -212,7 +214,7 @@ export function LogHead({ row, children }: { row: LogListRow; children?: ReactNo
                 )}
                 <When iso={run?.startedAt ?? row.at} clock={clock} />
                 {run?.startedAt && <><span aria-hidden>·</span><span className="tabular-nums">Took <Took start={run.startedAt} end={run.endedAt} /></span></>}
-                {run && run.costUsd !== undefined && <><span aria-hidden>·</span><span className="tabular-nums" title={run.costHint}>{money(run.costUsd)}</span></>}
+                {run && run.costUsd !== undefined && <><span aria-hidden>·</span><span className="tabular-nums" title={run.costHint}><RunCost run={run} /></span></>}
                 {children}
             </p>
         </div>

@@ -16,8 +16,9 @@ import type { ReactNode } from 'react';
 import { cn } from '@/lib/cn';
 import type { Orchestration } from '@/types/orchestration';
 
-import { DELETED_WORKFLOW, bucketOf, glyphOf, money, type RunRow } from './model';
+import { DELETED_WORKFLOW, bucketOf, glyphOf, type RunRow } from './model';
 import { PathGlyph } from './PathGlyph';
+import { RunCost } from './RunCost';
 import { RUN_DOT, StatusLine } from './RunList';
 import { Took, useClock, When } from './When';
 
@@ -74,7 +75,8 @@ export function RecentRuns({ rows, workflows, hrefOf, empty, live = false, label
                             <Took start={row.startedAt} end={row.endedAt} />
                         </span>
                         <span className="hidden whitespace-nowrap text-right text-[13px] tabular-nums text-text-muted sm:block" title={row.costHint}>
-                            {money(row.costUsd)}
+                            {/* An open run's is what it has spent so far, and says so (F1775). */}
+                            <RunCost run={row} stacked />
                         </span>
                     </li>
                 );

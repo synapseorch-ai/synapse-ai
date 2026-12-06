@@ -183,6 +183,50 @@ async def spent_usd(run_id: str) -> float:
         return float((await s.execute(stmt)).scalar() or 0.0)
 
 
+#: Runs per query in `spent_by_run`: two terms of one OR each, well inside SQLite's limit of a thousand.
+SPENT_BY_RUN_PER_QUERY = 200
+
+
+async def spent_by_run(run_ids: list[str]) -> dict[str, dict[str, float | int]]:
+    """What each run's model calls have spent so far, with the runs nested under it: `{"tokens", "cost_usd"}`.
+
+    The sums a run's end writes on it (its tokens and its cost over these rows), for runs that have not ended
+    (F1775; `core/orchestration/run_spend.py`). One query per `SPENT_BY_RUN_PER_QUERY` of them, grouped by the rows'
+    own run ids and folded into each run asked for; a run with no call yet is left out.
+    """
+    from core.store import session
+    from core.store.models import UsageLogDB
+
+    ids = [r for r in dict.fromkeys(run_ids) if r]
+    out: dict[str, dict[str, float | int]] = {}
+    # A share of the ids per query: each id is two terms of one OR, and SQLite refuses an expression more than a
+    # thousand deep, which a list of every run waiting on a person could otherwise reach.
+    for start in range(0, len(ids), SPENT_BY_RUN_PER_QUERY):
+        part = ids[start:start + SPENT_BY_RUN_PER_QUERY]
+        mine = []
+        for run_id in part:
+            mine += [UsageLogDB.run_id == run_id, UsageLogDB.run_id.startswith(f"{run_id}__", autoescape=True)]
+        stmt = (
+            select(UsageLogDB.run_id,
+                   func.coalesce(func.sum(UsageLogDB.total_tokens), 0),
+                   func.coalesce(func.sum(UsageLogDB.estimated_cost), 0.0))
+            .where(UsageLogDB.tenant_id == get_tenant(), or_(*mine))
+            .group_by(UsageLogDB.run_id)
+        )
+        async with session() as s:
+            rows = (await s.execute(stmt)).all()
+        for row_run, tokens, cost in rows:
+            for run_id in part:
+                # A nested run's calls are its root's too, as the root's end counts them (F251).
+                if row_run == run_id or str(row_run).startswith(f"{run_id}__"):
+                    held = out.setdefault(run_id, {"tokens": 0, "cost_usd": 0.0})
+                    held["tokens"] += int(tokens or 0)
+                    held["cost_usd"] += float(cost or 0.0)
+    for held in out.values():
+        held["cost_usd"] = round(held["cost_usd"], 8)
+    return out
+
+
 async def all_records() -> list[dict]:
     """Every record for this tenant, oldest first — what the summaries group."""
     from core.store import session

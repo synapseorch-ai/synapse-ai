@@ -23,6 +23,7 @@ import {
     creditsText, entrySpend, duration, isLive, money, ordinal, ROLE_LABEL, subLineParts, ticks, timelineRows,
     type NestedRun, type RunRecord, type StepRole, type TimelineRow,
 } from './model';
+import { RunCost } from './RunCost';
 import { StepDetail, hasDetail } from './StepDetail';
 import { useClock } from './When';
 
@@ -119,7 +120,7 @@ export function RunTimeline({ run, workflow, nested }: {
                                 </div>
                                 {withCost && (
                                     <span role="cell" className="text-right text-[13px] tabular-nums text-text-muted">
-                                        {row.nested ? money(row.nested.total_cost_usd ?? null) : usage && usage.cost_usd !== null ? money(usage.cost_usd) : '—'}
+                                        {row.nested ? <RunCost run={{ status: row.nested.status, costUsd: row.nested.total_cost_usd ?? null }} stacked /> : usage && usage.cost_usd !== null ? money(usage.cost_usd) : '—'}
                                         {!row.nested && credits ? <span className="block text-[11px] text-text-faint">{creditsText(credits)}</span> : null}
                                     </span>
                                 )}

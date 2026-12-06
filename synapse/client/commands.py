@@ -808,8 +808,14 @@ def runs_list(args, api: ApiClient, out: Output):
         ("STATUS", lambda r: "waiting" if r.get("waiting_for_human") else r.get("status")),
         ("STARTED", lambda r: _when(r.get("started_at"))),
         ("STEPS", lambda r: r.get("steps_completed")),
-        ("COST", lambda r: _cost(r.get("total_cost_usd"))),
+        ("COST", _run_cost),
     ], empty="No runs yet.")
+
+
+def _run_cost(run: dict) -> str:
+    """A run's cost in the list: an open run's is what it has spent so far, and says so (F1775)."""
+    cost = _cost(run.get("total_cost_usd"))
+    return f"{cost} so far" if cost and run.get("status") in ("running", "paused", "queued") else cost
 
 
 @_handler

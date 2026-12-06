@@ -697,6 +697,10 @@ async def get_run_status(run_id: str, definition: bool = False):
         if definition:
             body["definition"] = restored.run.definition
         body["step_usage"], body["entry_usage"] = await _step_usage(restored.run)
+        # An open run's totals are what its calls have spent so far, a step still working included; its own are
+        # written at its end (F1775).
+        from core.orchestration.run_spend import so_far
+        await so_far([body])
         return body
     except FileNotFoundError:
         # Checkpoints are only written at step boundaries, so a run still inside
@@ -705,7 +709,10 @@ async def get_run_status(run_id: str, definition: bool = False):
         # client re-attaches instead of seeing "Run not found".
         task = _active_tasks.get(run_id)
         if task is not None and not task.done():
-            return {"run_id": run_id, "status": "running", "step_history": [], "waiting_for_human": False}
+            from core.orchestration.run_spend import so_far
+            body = {"run_id": run_id, "status": "running", "step_history": [], "waiting_for_human": False,
+                    "total_tokens_used": 0, "total_cost_usd": 0.0}
+            return (await so_far([body]))[0]
         raise HTTPException(status_code=404, detail="Run not found")
 
 

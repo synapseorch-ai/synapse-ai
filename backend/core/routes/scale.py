@@ -573,7 +573,7 @@ async def list_scale_runs(request: Request, limit: int = 20, session_id: str = N
             result = await session.execute(q)
             rows = result.scalars().all()
 
-        return [
+        listed = [
             {
                 "run_id": r.run_id,
                 "orchestration_id": r.orchestration_id,
@@ -590,6 +590,9 @@ async def list_scale_runs(request: Request, limit: int = 20, session_id: str = N
         ]
     except Exception:
         return []
+    # A run still open: what its calls have spent so far; its own totals come at its end (F1775).
+    from core.orchestration.run_spend import so_far
+    return await so_far(listed)
 
 
 @router.get("/scale/runs/{run_id}")
@@ -612,7 +615,7 @@ async def get_scale_run(run_id: str, request: Request):
         if not row:
             raise HTTPException(404, detail=f"Run '{run_id}' not found")
 
-        return {
+        found = {
             "run_id": row.run_id,
             "orchestration_id": row.orchestration_id,
             "session_id": row.session_id,
@@ -629,6 +632,9 @@ async def get_scale_run(run_id: str, request: Request):
             "cache_hit_count": row.cache_hit_count,
             "estimated_savings_usd": row.estimated_savings_usd,
         }
+        # A run still open: what its calls have spent so far (F1775).
+        from core.orchestration.run_spend import so_far
+        return (await so_far([found]))[0]
     except HTTPException:
         raise
     except Exception as e:

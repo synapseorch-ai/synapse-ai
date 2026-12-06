@@ -25,6 +25,7 @@ export { NestedRuns } from './NestedRuns';
 export { PathGlyph } from './PathGlyph';
 export { RawEventLog } from './RawEventLog';
 export { RecentRuns } from './RecentRuns';
+export { RunCost } from './RunCost';
 export { RunActivity, useRunTeamHandlers } from './RunActivity';
 export { RunDetail } from './RunDetail';
 export { RUN_DOT, RunList, RUN_FILTERS, StatusLine, type RunFilter, type RunSort } from './RunList';

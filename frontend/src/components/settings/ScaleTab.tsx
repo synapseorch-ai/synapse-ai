@@ -10,6 +10,7 @@ import {
 import { Button, EmptyState, Field, IconButton, Input, Section, Spinner, StatStrip, Switch } from '@/components/ui';
 import { cn } from '@/lib/cn';
 import { usd } from '@/lib/money';
+import { isLive } from '@/components/run/model';
 import { FIELD_LABEL, FORM } from './form';
 import { SaveBar } from './SaveBar';
 
@@ -145,6 +146,11 @@ function copyToClipboard(text: string) {
 // ---------------------------------------------------------------------------
 // Helper components
 // ---------------------------------------------------------------------------
+
+/** A run still open is said with what it has spent so far: its own figures are written at its end (F1775). */
+function soFar(run: { status: string; total_cost_usd: number | null }): string {
+    return run.total_cost_usd !== null && isLive(run.status) ? ' so far' : '';
+}
 
 /** A state as a small dot and a word (UX1): success is quiet, red only for a failure. */
 function StatusBadge({ status }: { status: string }) {
@@ -862,10 +868,10 @@ export function ScaleTab() {
                                     <span className="text-text tabular-nums">{formatDuration(searchRunDetail.started_at, searchRunDetail.ended_at)}</span>
                                 </DetailRow>
                                 <DetailRow label="Cost">
-                                    <span className="text-text tabular-nums">{usd(searchRunDetail.total_cost_usd)}</span>
+                                    <span className="text-text tabular-nums">{usd(searchRunDetail.total_cost_usd)}{soFar(searchRunDetail)}</span>
                                 </DetailRow>
                                 <DetailRow label="Tokens">
-                                    <span className="text-text tabular-nums">{searchRunDetail.total_tokens_used?.toLocaleString() ?? '—'}</span>
+                                    <span className="text-text tabular-nums">{searchRunDetail.total_tokens_used?.toLocaleString() ?? '—'}{searchRunDetail.total_tokens_used != null ? soFar(searchRunDetail) : ''}</span>
                                 </DetailRow>
                                 <DetailRow label="Cache hits">
                                     <span className="text-text tabular-nums">{searchRunDetail.cache_hit_count ?? '—'}</span>
@@ -918,7 +924,7 @@ export function ScaleTab() {
                                             </span>
                                             <span className="flex items-center gap-3 text-xs tabular-nums text-text-muted shrink-0">
                                                 <span>{formatDuration(run.started_at, run.ended_at)}</span>
-                                                <span>{usd(run.total_cost_usd)}</span>
+                                                <span>{usd(run.total_cost_usd)}{soFar(run)}</span>
                                             </span>
                                         </button>
                                     ))}
@@ -992,7 +998,7 @@ export function ScaleTab() {
                                         <span role="cell" className="text-right text-text-muted whitespace-nowrap tabular-nums">
                                             {formatDuration(run.started_at, run.ended_at)}
                                         </span>
-                                        <span role="cell" className="text-right text-text tabular-nums">{usd(run.total_cost_usd)}</span>
+                                        <span role="cell" className="text-right text-text tabular-nums">{usd(run.total_cost_usd)}{soFar(run) ? <span className="block text-[11px] text-text-faint">so far</span> : null}</span>
                                     </div>
                                 ))}
                             </div>

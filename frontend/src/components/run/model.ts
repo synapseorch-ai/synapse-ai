@@ -869,6 +869,17 @@ export function money(usd: number | null | undefined): string {
 }
 
 /**
+ * A run's model cost as a list, a row or a card says it (F1775). A finished run's is what its end summed. An open
+ * run's (running, waiting on a person, queued) is what its calls have spent so far, which both products' reads give
+ * it, and `soFar` says so: its own figure is written at its end, and Home's Active now read "$0" beside steps that
+ * had spent. A figure the product does not know (`undefined`) or cannot price (`null`) is never "so far".
+ */
+export function runCost(run: { status?: string | null; costUsd?: number | null }): { text: string; soFar: boolean } {
+    const known = run.costUsd !== undefined && run.costUsd !== null;
+    return { text: money(run.costUsd), soFar: known && isLive(String(run.status ?? '')) };
+}
+
+/**
  * One history entry's spend: its own figure where the record has one per entry,
  * else its step's (a record from before `entry_usage`).
  */
@@ -958,12 +969,17 @@ export function stepResult(
  * still open (running, or waiting on a person) read "0 tokens · $0 model cost" over steps that had spent real
  * money; open, the totals are its steps' usage so far (never less than the run's own), and `soFar` says so. A step
  * whose model has no price leaves the cost unknown, as the run's own does.
+ *
+ * A step still working has no history entry, so none of the steps' usage is its own yet (F1775): an open run's own
+ * totals, as the product reads them, are what its calls have spent so far, and they are said "so far" with no step
+ * usage at all.
  */
 export function runTotals(
     run: Pick<RunRecord, 'status' | 'tokens' | 'costUsd' | 'stepUsage'>,
 ): { tokens: number | null; costUsd: number | null; soFar: boolean } {
     const steps = Object.values(run.stepUsage ?? {});
-    if (!isLive(run.status) || steps.length === 0) return { tokens: run.tokens, costUsd: run.costUsd, soFar: false };
+    if (!isLive(run.status)) return { tokens: run.tokens, costUsd: run.costUsd, soFar: false };
+    if (steps.length === 0) return { tokens: run.tokens, costUsd: run.costUsd, soFar: run.tokens !== null || run.costUsd !== null };
     const tokens = steps.reduce((sum, u) => sum + (u.tokens || 0), 0);
     const unpriced = steps.some((u) => u.cost_usd === null);
     const cost = steps.reduce((sum, u) => sum + (u.cost_usd ?? 0), 0);
