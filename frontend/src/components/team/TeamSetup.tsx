@@ -161,7 +161,7 @@ export function TeamSetup({ block, onChange, ceiling, ceilingNote, members, disa
 
             <p className="text-xs text-text-faint">
                 {mode === 'team'
-                    ? 'Works as a team in chat and in your channels. In a workflow’s Agent step its members work one at a time for now, and a visitor on your widget talks to the lead alone.'
+                    ? 'Works as a team in chat, in your channels and in a workflow’s Agent step. A visitor on your widget talks to the lead alone.'
                     : 'Works in chat, in your channels and as a workflow’s Agent step. A visitor on your widget talks to the lead alone.'}
             </p>
         </div>
