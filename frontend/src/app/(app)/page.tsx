@@ -27,7 +27,7 @@ import {
   AgentAvatar, AgentIntro, AgentTurn, Composer, composerPillClass, HelperLanes, HelperNote, PillAvatar, RunChip, UserBubble,
   agentFromHelper, foldHelpers, isHelperEvent, laneFromRecord, toolsUsedBesideLanes, type HelperLaneData,
 } from '@/components/assistant';
-import { StepIcon } from '@/components/run';
+import { StepIcon, type StepRole } from '@/components/run';
 import {
   LEAD_TOOLS, TeamView, answeredHere, teamActivity, emptyTeam, foldTeam, hasTeam, isTeamEvent, personNote, teamFromTurn,
   teamSummaryLine, workingMembers, type MemberAnswer, type MemberLaneData, type TeamState,
@@ -42,6 +42,7 @@ import {
   type BrowserAction, type BrowserEvent, type BrowserSessionEvent, type FrameMemory,
 } from '@/components/browser';
 import { readWithStallTimeout } from '@/lib/sse';
+import { stepLineRole } from '@/lib/stepLine';
 import { formatRelativeTime } from '@/lib/relativeTime';
 import { refusedAnswerMessage } from '@/lib/answers';
 import { callNote, isFailed, resultOf, shownResult, tallyOf } from '@/lib/callMarks';
@@ -49,6 +50,7 @@ import { useModelSetup } from '@/components/onboarding/ModelSetupProvider';
 import { KnowledgeCitation, Message, OrchMsgType, SystemStatus } from '@/types';
 import { KnowledgeSources, linkLabels } from '@/components/knowledge/KnowledgeSources';
 import { newSessionId } from '@/lib/sessionId';
+import type { StepConfig } from '@/types/orchestration';
 
 /** What a chat whose agent was deleted calls it; the id stays on hover where the row shows it (F1129). */
 const GONE_AGENT = 'Deleted agent';
@@ -194,13 +196,13 @@ function ReasoningCollapsible({ reasoning, stepName }: { reasoning: string[]; st
 
 // ─── Orchestration Step Divider ──────────────────────────────────────────────
 // The step's own icon on its role's ground (cyan a model, grey logic, amber a
-// person), as the canvas and the run page draw it.
-function StepDivider({ stepName, stepType }: { stepName: string; stepType?: string }) {
+// person), as the canvas and the run page draw it; on none when its role is not known.
+function StepDivider({ stepName, stepType, role }: { stepName: string; stepType?: string; role?: StepRole | null }) {
   return (
     <div className="my-1 flex items-center gap-3">
       <div className="h-px flex-1 bg-border" />
       <div className="flex shrink-0 items-center gap-2 text-xs text-text-faint">
-        {stepType ? <StepIcon type={stepType} className="size-5" /> : <span aria-hidden>▶</span>}
+        {stepType ? <StepIcon type={stepType} role={role ?? 'logic'} className={cn('size-5', !role && 'bg-transparent')} /> : <span aria-hidden>▶</span>}
         <span className="text-text-muted">{stepName}</span>
         {stepType && <span>· {stepType}</span>}
       </div>
@@ -1043,14 +1045,14 @@ function ChatConversation({ tab, onChange, onBusy, onOpenAgent, onOpenChat, onBr
       ? info.orchestration_id || null
       : null;
   })();
-  const [workflowSteps, setWorkflowSteps] = useState<{ id: string; count: number } | null>(null);
+  const [workflowSteps, setWorkflowSteps] = useState<{ id: string; count: number; steps: StepConfig[] } | null>(null);
   useEffect(() => {
     if (!workflowId) return;
     let live = true;
     fetch(`/api/orchestrations/${encodeURIComponent(workflowId)}`)
       .then(r => (r.ok ? r.json() : null))
       .then(o => {
-        if (live && o && Array.isArray(o.steps)) setWorkflowSteps({ id: workflowId, count: o.steps.length });
+        if (live && o && Array.isArray(o.steps)) setWorkflowSteps({ id: workflowId, count: o.steps.length, steps: o.steps });
       })
       .catch(() => {});
     return () => { live = false; };
@@ -3042,7 +3044,8 @@ function ChatConversation({ tab, onChange, onBusy, onOpenAgent, onOpenChat, onBr
     if (msg.msgType === 'step_start') {
       return (
         <div key={idx}>
-          <StepDivider stepName={msg.stepName || msg.content} stepType={msg.stepType} />
+          <StepDivider stepName={msg.stepName || msg.content} stepType={msg.stepType}
+            role={stepLineRole(workflowSteps?.id === workflowId ? workflowSteps?.steps : null, msg.orchStepId, msg.stepType ?? '')} />
         </div>
       );
     }
