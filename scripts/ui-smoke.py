@@ -15741,6 +15741,54 @@ async def check_schedulenames(browser) -> str:
 
 
 @check
+async def check_agentsunread(browser) -> str:
+    """A workflow opened before its agents are read is not called broken (F1785): nothing to check, Run now on, and
+    the step says its agent is loading. Once they are read, the step names its agent, and a step whose agent really is
+    gone is still marked and still holds Run now."""
+    orch = {"id": "orch_f1785", "name": "Smoke built flow", "description": "", "trigger": "manual", "entry_step_id": "ask",
+            "steps": [{"id": "ask", "name": "Ask", "type": "agent", "agent_id": "agent_f1785", "output_key": "answer",
+                       "prompt_template": "Say hello", "next_step_id": "end", "position_x": 0, "position_y": 0},
+                      {"id": "end", "name": "End", "type": "end", "position_x": 320, "position_y": 0}]}
+    agent = {"id": "agent_f1785", "name": "Harbor greeter", "type": "conversational", "tools": [], "model": ""}
+    for there in (True, False):
+        answered = asyncio.Event()
+
+        async def agents(route):
+            if route.request.method != "GET":
+                return await route.fallback()
+            await answered.wait()
+            await route.fulfill(status=200, content_type="application/json", body=json.dumps([agent] if there else []))
+
+        ctx = await browser.new_context(viewport={"width": WIDE[0], "height": WIDE[1]})
+        await ctx.route("**/api/orchestrations", _answer([orch]))
+        await ctx.route("**/api/agents", agents)
+        page = await ctx.new_page()
+        try:
+            await page.goto(f"{APP}/workflows?id=orch_f1785", wait_until="domcontentloaded")
+            step = page.locator('.react-flow__node[data-id="ask"]')
+            await step.wait_for(timeout=30_000)
+            await asyncio.sleep(SETTLE)
+            run = page.get_by_role("button", name="Run now", exact=True).first
+            check_it = page.get_by_role("button", name=re.compile("to check"))
+            if await check_it.count() or await run.is_disabled() or "No agent selected" in await step.inner_text():
+                raise AssertionError(f"before the agents are read: {await check_it.count()} to check, Run now "
+                                     f"{'off' if await run.is_disabled() else 'on'}, the step says {await step.inner_text()!r}")
+            answered.set()
+            if there:
+                await step.get_by_text("Harbor greeter").wait_for(timeout=10_000)
+                if await check_it.count() or await run.is_disabled():
+                    raise AssertionError("its agent is there, and the workflow still has something to check")
+            else:
+                await check_it.first.wait_for(timeout=10_000)
+                if not await run.is_disabled():
+                    raise AssertionError("its agent is gone, and Run now is on")
+        finally:
+            answered.set()
+            await ctx.close()
+    return "agents unread: nothing to check, Run now on; read: the step names its agent, and a gone one is still marked"
+
+
+@check
 async def check_scheduleboard(browser) -> str:
     """A scheduled agent's board in its schedule's drawer (C7), folded until opened (Naveen, 2026-10-16: optional),
     its folded head counting the cards that wait."""
