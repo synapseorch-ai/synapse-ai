@@ -16,7 +16,7 @@ from core.knowledge.parse.xmlread import attr, children, descendants, find, loca
 from core.knowledge.parse.zipguard import SafeZip
 from core.knowledge.parsed import ParsedDocument, ParserInfo
 
-PARSER = ParserInfo(name="epub", version="1")
+PARSER = ParserInfo(name="epub", version="2")
 _CONTENT_TYPES = ("application/xhtml+xml", "text/html", "application/x-dtbook+xml")
 
 
@@ -47,7 +47,7 @@ def read_epub(data: bytes, ctx: ReadContext) -> ParsedDocument:
 
     parts, hidden, comments = [], 0, 0
     for path in chapters:
-        extract = html_to_markdown(z.read(path))
+        extract = html_to_markdown(z.read(path), scripts=False)  # few book readers run a script
         hidden += extract.hidden_removed
         comments += extract.comments_removed
         if extract.markdown.strip():

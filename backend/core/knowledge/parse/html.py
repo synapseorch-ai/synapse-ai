@@ -3,7 +3,8 @@ and S1's fetched pages (`html_to_markdown`, the function S1 calls).
 
 What is kept is what a reader of the page reads:
 
-* **Never content:** scripts, styles, forms, embeds, and the page's own
+* **Never content:** scripts, styles, forms, embeds, the doctype and the
+  `<title>` (it is the document's title, kept apart), and the page's own
   navigation, header, footer and sidebars. Inside the content, blocks whose
   class or id says they are chrome (cookie banners, share bars, "related"
   lists, newsletters, ads) go too.
@@ -12,6 +13,13 @@ What is kept is what a reader of the page reads:
   `display:none`, `visibility:hidden`, `font-size:0` or `opacity:0` — where a
   prompt hides in a page (EchoLeak's class of attack). HTML comments go too,
   counted apart.
+* **Hiding on the page itself is not hidden text** (F1776): a site may serve
+  its `<html>` or `<body>` hidden until its script runs. That hides all of the
+  page or none of it, so it is read as shown — except where no script runs (an
+  email, a book), and where the page shows only a part of itself again, so a
+  reader sees that part and never the words beside it. One hidden wrapper
+  inside the page is a hidden part, whatever it holds: with nothing else to
+  read, a crawl renders the page (`web.py`) and reads what a reader sees.
 * **The content root:** `<main>`, else the one `<article>`, else
   `role="main"`, else the body.
 * **Markdown:** headings, paragraphs, lists, tables, code, quotes. Links keep
@@ -29,7 +37,7 @@ from urllib.parse import urljoin
 from core.knowledge.parse.formats import ReadContext
 from core.knowledge.parsed import ParsedDocument, ParserInfo, ParseWarning
 
-PARSER = ParserInfo(name="html", version="1")
+PARSER = ParserInfo(name="html", version="2")
 
 _DROP = ("script", "style", "noscript", "template", "iframe", "object", "embed", "svg", "canvas", "form", "button",
          "input", "select", "textarea", "label", "dialog", "img", "picture", "video", "audio", "source", "map")
@@ -39,6 +47,15 @@ _CHROME_WORDS = frozenset({"cookie", "cookies", "consent", "banner", "share", "s
                            "breadcrumbs", "sidebar", "comments", "popup", "modal", "skip", "toc"})
 _HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?:px|pt|em|rem|%)?\s*(?:;|$)"
                            r"|opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)", re.IGNORECASE)
+#: Hiding that CSS passes down to each element, so one inside can show itself again: by property, the style that hides
+#: and the inline style that undoes it. Nothing inside undoes `display:none`, `opacity:0` or `hidden`.
+_SHOWN_AGAIN = {
+    "visibility": (re.compile(r"(?<![\w-])visibility\s*:\s*hidden", re.IGNORECASE),
+                   re.compile(r"(?<![\w-])(?:visibility\s*:(?!\s*(?:hidden|collapse|inherit|unset)\b)"
+                              r"|all\s*:(?!\s*(?:inherit|unset)\b))", re.IGNORECASE)),
+    "font-size": (re.compile(r"(?<![\w-])font-size\s*:\s*0(?:\.0+)?(?![\d.])", re.IGNORECASE),
+                  re.compile(r"(?<![\w-])(?:font|font-size|all)\s*:(?!\s*(?:inherit|unset)\b)", re.IGNORECASE)),
+}
 _SPACE = re.compile(r"[ \t\r\f\v]+")
 _BLOCK = frozenset({"p", "div", "section", "article", "main", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li",
                     "table", "pre", "blockquote", "dl", "dt", "dd", "figure", "figcaption", "hr", "br", "tr", "td",
@@ -61,23 +78,37 @@ class HtmlExtract:
     links: list[str] = field(default_factory=list)  # absolute (when `url` is given), in order, deduplicated
 
 
-def html_to_markdown(html: str | bytes, *, url: str | None = None) -> HtmlExtract:
+def html_to_markdown(html: str | bytes, *, url: str | None = None, scripts: bool = True) -> HtmlExtract:
+    """`scripts`: whether what shows this HTML to a reader runs its scripts, as a browser does. A mail client never does
+    and a book reader rarely, so there a hidden `<html>` or `<body>` stays hidden for good."""
     from bs4 import BeautifulSoup, Comment
+    from bs4.element import Declaration, Doctype, ProcessingInstruction
 
     soup = BeautifulSoup(html, "html.parser")
     comments = soup.find_all(string=lambda s: isinstance(s, Comment))
     for c in comments:
         c.extract()
+    for markup in soup.find_all(string=lambda s: isinstance(s, (Doctype, Declaration, ProcessingInstruction))):
+        markup.extract()  # markup a reader never sees (the doctype, `<?xml …?>`, Outlook's `<![if …]>`): not its words
     meta = _metadata(soup, url)
     for tag in soup.find_all(_DROP):
         tag.decompose()
+    for tag in soup.find_all(_is_page_title):
+        tag.decompose()
+    page = _page_itself(soup)
     hidden = 0
     for tag in soup.find_all(_is_hidden):
-        if tag.decomposed:
+        if tag.decomposed or any(tag is p for p in page):
             continue
         if tag.get_text(strip=True):
             hidden += 1
         tag.decompose()
+    # Last, so a part that is itself hidden is gone before the page is asked whether it shows a part of itself.
+    for tag in page:
+        if not tag.decomposed and _is_unseen(tag) and (not scripts or _shows_a_part(tag, page)):
+            if tag.get_text(strip=True):
+                hidden += 1
+            tag.decompose()
     root = _content_root(soup)
     for tag in list(root.find_all(_CHROME)):
         if tag.decomposed or (tag.name == "header" and tag.find(["h1", "h2", "h3"]) is not None):
@@ -165,10 +196,36 @@ def markdown_document(extract: HtmlExtract, source: Any, parser: ParserInfo, war
 def _is_hidden(tag) -> bool:
     if getattr(tag, "attrs", None) is None:
         return False
-    if tag.has_attr("hidden") or str(tag.get("aria-hidden", "")).lower() == "true":
-        return True
-    style = tag.get("style")
-    return bool(style and _HIDDEN_STYLE.search(str(style)))
+    return str(tag.get("aria-hidden", "")).lower() == "true" or _is_unseen(tag)
+
+
+def _is_unseen(tag) -> bool:
+    """Hidden from the eye. `aria-hidden` alone hides only from a screen reader."""
+    return tag.has_attr("hidden") or bool(_HIDDEN_STYLE.search(str(tag.get("style") or "")))
+
+
+def _page_itself(soup) -> list:
+    """The document's own `<html>` and `<body>`. One inside the page's content is a part of the page like any other
+    element; a `<body>` inside `<head>` is the page's, its `</head>` left out as HTML allows."""
+    return [tag for tag in (soup.html, soup.body)
+            if tag is not None and all(p.name in ("html", "head", soup.name) for p in tag.parents)]
+
+
+def _shows_a_part(tag, page: list) -> bool:
+    """Whether words inside `tag`, a hidden `<html>` or `<body>`, show themselves again while the rest stays hidden."""
+    def undone(part, prop: str, style: re.Pattern) -> bool:
+        return (style.search(str(part.get("style") or "")) is not None
+                or (prop == "font-size" and part.name == "font" and part.has_attr("size")))
+
+    hiding = str(tag.get("style") or "")
+    return any(undone(part, prop, undoes) and bool(part.get_text(strip=True))
+               for prop, (hides, undoes) in _SHOWN_AGAIN.items() if hides.search(hiding)
+               for part in tag.find_all(True) if not any(part is p for p in page))
+
+
+def _is_page_title(tag) -> bool:
+    """A `<title>` no browser draws. Inside a DTBook's text (an EPUB chapter format) it names a cited work or a poem."""
+    return tag.name == "title" and (tag.find_parent("dtbook") is None or tag.find_parent("head") is not None)
 
 
 def _words(tag) -> set[str]:
