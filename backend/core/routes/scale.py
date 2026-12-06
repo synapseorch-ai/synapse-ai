@@ -509,10 +509,14 @@ async def scale_analytics(request: Request):
             )
             runs_today = r.scalar() or 0
 
-            # Avg cost (all time, non-null)
+            # Avg cost, all time, over whole finished runs (F1789): an open run's record holds 0 until its end, and a
+            # nested run's calls are in its parent's figure already.
+            from core.orchestration.run_spend import OPEN
             r = await session.execute(
                 select(func.avg(OrchestrationRunDB.total_cost_usd)).where(
-                    OrchestrationRunDB.total_cost_usd.isnot(None)
+                    OrchestrationRunDB.total_cost_usd.isnot(None),
+                    OrchestrationRunDB.status.notin_(sorted(OPEN)),
+                    ~OrchestrationRunDB.run_id.contains("__", autoescape=True),
                 )
             )
             avg_cost_usd = round(float(r.scalar() or 0), 6)
