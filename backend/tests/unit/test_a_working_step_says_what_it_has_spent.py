@@ -84,7 +84,8 @@ class TestAnOpenRunsCalls:
 
     def test_what_carries_no_stamp_of_this_runs_is_never_guessed_onto_a_working_step(self):
         by_step, _ = sweep([entry("triage", 0, 2)],
-                           [call(5, None), call(6, "inner", run=f"{RUN}__nested_d1_0a1b2c")], run_id=RUN, live=True)
+                           [call(5, None), call(6, "inner", run=f"{RUN}__nested"), call(7, "inner", run="run_other")],
+                           run_id=RUN, live=True)
         assert by_step == {}
 
     def test_a_settle_follows_a_working_steps_call(self):
