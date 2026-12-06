@@ -358,14 +358,32 @@ export function pathOrder(workflow: Pick<Orchestration, 'steps' | 'entry_step_id
     return order;
 }
 
-/** How deep each step sits inside containers (a Parallel's branches, a Loop's body). */
-export function containerDepths(workflow: Pick<Orchestration, 'steps'> | null | undefined): Map<string, number> {
+/** The container each step sits in (a Parallel's branches, a Loop's body). */
+function containerOf(workflow: Pick<Orchestration, 'steps'> | null | undefined): Map<string, string> {
     const parent = new Map<string, string>();
     for (const s of workflow?.steps ?? []) {
         for (const id of [...(s.parallel_branches ?? []).flat(), ...(s.loop_step_ids ?? [])]) {
             if (!parent.has(id)) parent.set(id, s.id);
         }
     }
+    return parent;
+}
+
+/** Whether a step sits inside a container, at any depth. */
+function isInside(parent: Map<string, string>, stepId: string, container: string): boolean {
+    const guard = new Set<string>();
+    let cur = parent.get(stepId);
+    while (cur && !guard.has(cur)) {
+        if (cur === container) return true;
+        guard.add(cur);
+        cur = parent.get(cur);
+    }
+    return false;
+}
+
+/** How deep each step sits inside containers (a Parallel's branches, a Loop's body). */
+export function containerDepths(workflow: Pick<Orchestration, 'steps'> | null | undefined): Map<string, number> {
+    const parent = containerOf(workflow);
     const depth = new Map<string, number>();
     for (const s of workflow?.steps ?? []) {
         let d = 0;
@@ -537,9 +555,13 @@ export function timelineRows(
     });
 
     // The step a live run is in has no entry until it ends: draw it from the
-    // newest end so far to now.
+    // newest end so far to now. What ended inside it, as a branch of a Parallel
+    // still working does, is not where it began (F1790).
     if (isLive(run.status) && run.currentStepId && !history.some((h) => h.step_id === run.currentStepId && (h.status === 'running' || h.status === 'paused'))) {
-        const ends = history.map((h) => toMs(h.ended_at)).filter((v): v is number => v !== null);
+        const current = run.currentStepId;
+        const parent = containerOf(workflow);
+        const ends = history.filter((h) => !isInside(parent, h.step_id, current))
+            .map((h) => toMs(h.ended_at)).filter((v): v is number => v !== null);
         const begin = ends.length ? Math.max(...ends) : origin;
         const step = steps.get(run.currentStepId);
         const type = step?.type ?? '';
