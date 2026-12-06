@@ -449,6 +449,33 @@ async def retry_dlq_job(dlq_id: str, request: Request):
 # Analytics & Run Dashboard
 # ---------------------------------------------------------------------------
 
+async def _cost_rows(session, since) -> list[dict]:
+    """What the runs started since `since` cost, for Cost today: each open run a row of its own (its record holds 0
+    until its end, so its calls are read for it, `run_spend.so_far`), every finished one in one sum.
+
+    Runs at the top only: a run nested under another is in its parent's figure, open or finished (F251), and its own
+    record beside it counted the same calls twice (F1779). One statement, so a run that ends as this is read is
+    counted once, open or finished.
+    """
+    from sqlalchemy import case, func, select
+
+    from core.orchestration.run_spend import OPEN
+    from core.scale.models_db import OrchestrationRunDB
+
+    today = (
+        select(case((OrchestrationRunDB.status.in_(sorted(OPEN)), OrchestrationRunDB.run_id)).label("open_run"),
+               OrchestrationRunDB.tenant_id, OrchestrationRunDB.total_cost_usd)
+        .where(OrchestrationRunDB.created_at >= since, ~OrchestrationRunDB.run_id.contains("__", autoescape=True))
+        .subquery()
+    )
+    rows = await session.execute(
+        select(today.c.open_run, today.c.tenant_id, func.sum(today.c.total_cost_usd))
+        .group_by(today.c.open_run, today.c.tenant_id)
+    )
+    return [{"run_id": run_id, "status": "running" if run_id else "ended", "tenant_id": tenant, "total_cost_usd": cost}
+            for run_id, tenant, cost in rows.all()]
+
+
 @router.get("/scale/analytics")
 async def scale_analytics(request: Request):
     """Aggregated run analytics for the scale dashboard."""
@@ -490,14 +517,7 @@ async def scale_analytics(request: Request):
             )
             avg_cost_usd = round(float(r.scalar() or 0), 6)
 
-            # Cost today
-            r = await session.execute(
-                select(func.sum(OrchestrationRunDB.total_cost_usd)).where(
-                    OrchestrationRunDB.created_at >= today_start,
-                    OrchestrationRunDB.total_cost_usd.isnot(None),
-                )
-            )
-            total_cost_usd_today = round(float(r.scalar() or 0), 6)
+            cost_rows = await _cost_rows(session, today_start)
 
             # Avg duration for completed runs (seconds)
             r = await session.execute(
@@ -531,6 +551,10 @@ async def scale_analytics(request: Request):
                 select(func.count()).select_from(WorkerDB).where(WorkerDB.status == "online")
             )
             workers_online = r.scalar() or 0
+
+        # An open run counts what its calls have spent so far (F1779); read once the session above is given back.
+        from core.orchestration.run_spend import so_far
+        total_cost_usd_today = round(sum(float(row["total_cost_usd"] or 0) for row in await so_far(cost_rows)), 6)
 
         return {
             "available": True,
