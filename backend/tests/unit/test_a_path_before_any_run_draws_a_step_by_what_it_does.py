@@ -7,8 +7,13 @@ call a model. Now they draw it by its config (`run/model.ts` `stepRole`): a Tool
 
 `templatePath` gives each step's role beside its type, and `pathLabel` counts by them; the path's tiles, the
 workflow list's row, an example's card, the canvas's step (its icon and its glow as it works), the canvases' minimaps
-and a step's result card use the roles. The palette stays as
+and a step's result card use the roles. So do the editor's step panel and Chat's step line (F1782), which went on
+drawing such a step as calling a model beside a canvas that did not. The palette stays as
 it is: an entry there is a type with no config yet, and a new Tool step asks a model.
+
+Chat's stream names a step by its id and type only, so its line reads the rest from the workflow the page has read for
+its header. A nested workflow's step comes under its parent step's id with its own type, and a workflow may not be read
+yet: a Tool step whose config is not known is drawn in no role's colour, never in a guessed one.
 
 Near misses: a Tool step that asks a model for its arguments, an LLM step and a Human step keep their roles.
 """
@@ -24,6 +29,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 SRC = ROOT / "frontend/src"
 MODEL = SRC / "components/run/model.ts"
+LINE = SRC / "lib/stepLine.ts"
 
 HOOKS = r"""
 import { existsSync } from 'node:fs';
@@ -56,6 +62,7 @@ def node(tmp_path_factory):
 
     def run(script: str):
         program = (f"import * as M from {json.dumps(MODEL.as_uri())};\n"
+                   f"const L = await import({json.dumps(LINE.as_uri())}).catch(() => ({{}}));\n"
                    f"console.log(JSON.stringify(await (async () => {{ {script} }})()));")
         done = subprocess.run([exe, "--experimental-strip-types", "--no-warnings", "--import",
                                (where / "register.mjs").as_uri(), "--input-type=module", "-e", program],
@@ -106,3 +113,37 @@ def test_the_screens_draw_the_roles():
         assert "ROLE_FILL[stepRole(node.data?.step?.type, node.data?.step)]" in minimap, f"{canvas}'s minimap"
     card = (SRC / "components/orchestration/workbench/StepResultCard.tsx").read_text("utf-8")
     assert "role={stepRole(step.type, step)}" in card, "a step's result card"
+    panel = (SRC / "components/orchestration/StepConfigPanel.tsx").read_text("utf-8")
+    assert "role={stepRole(step.type, step)}" in panel, "the editor's step panel"
+
+
+# ── Chat's step line ─────────────────────────────────────────────────────────
+
+STEPS = [SET, ASKS, SHAPE, DRAFT, ASK, {"id": "run_child", "type": "workflow"}, {"id": "team", "type": "agent"}]
+
+
+@pytest.mark.parametrize("steps, step_id, step_type, role", [
+    (STEPS, "fetch", "tool", "logic"),
+    (STEPS, "look_up", "tool", "model"),
+    (STEPS, "shape", "transform", "logic"),
+    (STEPS, "draft", "llm", "model"),
+    (STEPS, "approve", "human", "person"),
+    (STEPS, "run_child", "tool", None),     # a nested workflow's Tool step, under its parent step's id
+    (STEPS, "team", "tool", None),
+    (STEPS, "gone", "tool", None),          # not in the workflow as it was read
+    (STEPS, None, "tool", None),
+    (None, "fetch", "tool", None),          # the workflow is not read yet
+    (STEPS, "run_child", "llm", "model"),   # a type that says its role needs no config
+    (None, "draft", "llm", "model"),
+    (None, "approve", "human", "person"),
+    (None, "shape", "transform", "logic"),
+])
+def test_chats_step_line_takes_the_steps_role_and_never_guesses_a_tool_steps(node, steps, step_id, step_type, role):
+    got = node(f"return {{ role: L.stepLineRole({json.dumps(steps)}, {json.dumps(step_id)}, {json.dumps(step_type)}) }};")
+    assert got["role"] == role
+
+
+def test_chats_step_line_is_drawn_by_that_role():
+    chat = (SRC / "app/(app)/page.tsx").read_text("utf-8")
+    assert "role={stepLineRole(" in chat and "steps: o.steps" in chat, "the line's role, from the workflow the page read"
+    assert "role ?? 'logic'" in chat and "!role && 'bg-transparent'" in chat, "no role known: no role's ground"
