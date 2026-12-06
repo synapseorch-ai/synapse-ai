@@ -173,6 +173,10 @@ async def cancel_run(run_id: str, *, redis: Any = None, reason: str | None = Non
                 except Exception:  # noqa: BLE001 — a hook that fails never stops the cancel
                     import logging
                     logging.getLogger(__name__).warning("a cancel hook failed for run %s", run_id, exc_info=True)
+            # The engine's end, which sums what a run spent, never runs for a run cancelled at a pause or in a
+            # call: it keeps what its calls spent, not the 0 it held while open (F1775).
+            from core.orchestration.run_spend import write_spent
+            await write_spent(restored.run)
             await restored.checkpoint()
             status, stopped = "cancelled", True
             if was_paused and not live:

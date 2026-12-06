@@ -130,3 +130,49 @@ class TestARunFailedOutsideAStep:
         assert await _fail_outside_a_step("run_worker_spent", "The worker stopped.", statuses=("running",))
         run = await record("run_worker_spent")
         assert (run.status, run.total_tokens_used, run.total_cost_usd) == ("failed", 98450, pytest.approx(0.00624))
+
+
+class TestItChangesTheRecordsFiguresAlone:
+    """Writing what a run spent at its end touches the run's own two figures and nothing a cap or a stop counts."""
+
+    async def test_no_usage_row_is_written_and_the_cap_reads_the_same(self):
+        from core.orchestration.cancel import cancel_run
+        from core.orchestration.run_cap import RunCap, _own_keys
+        from core.store import usage as usage_store
+
+        await a_team_run("run_rows_kept", "paused", waiting_for_human=True)
+        rows = len(await usage_store.all_records())
+        cap = await _own_keys("run_rows_kept", "agent", RunCap(usd=1.0))
+        await cancel_run("run_rows_kept")
+        assert len(await usage_store.all_records()) == rows
+        assert await _own_keys("run_rows_kept", "agent", RunCap(usd=1.0)) == cap
+        assert await usage_store.spent_usd("run_rows_kept") == pytest.approx(0.00624)
+
+    async def test_twice_is_once_and_the_engines_own_end_stands(self):
+        from core.orchestration.run_spend import write_spent
+        from core.usage_tracker import get_usage_logs
+
+        await a_team_run("run_twice", "running")
+        run = await record("run_twice")
+        await write_spent(run)
+        first = (run.total_tokens_used, run.total_cost_usd)
+        await write_spent(run)
+        assert (run.total_tokens_used, run.total_cost_usd) == first == (98450, pytest.approx(0.00624))
+
+        # A cancel racing the engine's end: the end summed the same rows its own way; this changes nothing of it.
+        spent = await get_usage_logs(run_id="run_twice", limit=100_000)
+        run.total_tokens_used = sum(int(r.get("total_tokens") or 0) for r in spent)
+        run.total_cost_usd = round(sum(float(r.get("estimated_cost") or 0.0) for r in spent), 8)
+        ended = (run.total_tokens_used, run.total_cost_usd)
+        await write_spent(run)
+        assert (run.total_tokens_used, run.total_cost_usd) == ended
+
+    async def test_a_finished_run_is_not_cancelled_again(self):
+        # The engine's end came first: the cancel leaves the run as it finished, figures and all.
+        from core.orchestration.cancel import cancel_run
+
+        await save("run_already_ended", "completed", total_tokens_used=500, total_cost_usd=0.05)
+        await call("run_already_ended", 1, tokens=900, cost=0.09)
+        await cancel_run("run_already_ended")
+        run = await record("run_already_ended")
+        assert (run.status, run.total_tokens_used, run.total_cost_usd) == ("completed", 500, 0.05)

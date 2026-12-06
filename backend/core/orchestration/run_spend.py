@@ -66,3 +66,30 @@ async def so_far(rows: list[dict]) -> list[dict]:
         if "total_tokens_used" in row:
             row["total_tokens_used"] = max(int(row.get("total_tokens_used") or 0), int(figure["tokens"]))
     return rows
+
+
+async def write_spent(run: Any) -> None:
+    """Write on `run` what its calls have spent, at an end the engine's own does not reach (F1775).
+
+    The engine sums a run's calls into its figures as it finishes. A run cancelled while it waits on a person (its
+    loop ended at the pause) or while a call is in flight (the cancel leaves the loop before its end), stopped with
+    the parent it is nested under, or failed by the startup sweep or a worker outside any step, is ended by whoever
+    stopped it, and kept the 0 it held while open: a figure that said what it had spent so far went back to nothing.
+    Each of those ends calls this before it writes the run. Never less than what the record already holds; a run
+    with no call is left as it is. Best-effort: a usage read that fails leaves the figures as they were rather than
+    failing the end.
+    """
+    run_id = str(getattr(run, "run_id", "") or "")
+    if not run_id:
+        return
+    try:
+        from core.store import usage as usage_store
+
+        figure = (await usage_store.spent_by_run([run_id])).get(run_id)
+    except Exception:  # noqa: BLE001 — a figure on the record, never the end itself
+        _log.warning("what run %s spent was not written at its end", run_id, exc_info=True)
+        return
+    if figure is None:
+        return
+    run.total_tokens_used = max(int(run.total_tokens_used or 0), int(figure["tokens"]))
+    run.total_cost_usd = max(float(run.total_cost_usd or 0.0), float(figure["cost_usd"]))

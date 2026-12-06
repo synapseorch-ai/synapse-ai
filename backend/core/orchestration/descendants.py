@@ -70,6 +70,9 @@ async def settle_descendants(run_id: str, status: str, reason: str) -> list[str]
         child.ended_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         close_open_question(child.step_history, status)
         set_run_error(child, reason)
+        # Its own end never runs: it keeps what its calls spent, not the 0 it held while open (F1775).
+        from .run_spend import write_spent
+        await write_spent(child)
         try:
             await restored.checkpoint()
             settled.append(child_id)
