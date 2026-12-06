@@ -345,6 +345,13 @@ async def load_orchestrations() -> list[dict]:
     return [one_form_definition(o) for o in await _list(OrchestrationDB)]
 
 
+async def orchestration_names() -> dict[str, str]:
+    """Each workflow's name by its id, from the cached list: for what names a workflow and reads nothing else of it."""
+    from core.store.models import OrchestrationDB
+
+    return {o["id"]: o.get("name") or o["id"] for o in await _list(OrchestrationDB)}
+
+
 async def get_orchestration(orch_id: str) -> dict | None:
     from core.store.models import OrchestrationDB
     from core.templating import one_form_definition

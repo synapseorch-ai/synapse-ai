@@ -9,7 +9,7 @@
 import {
     triggerOf, type LogRun, type NestedRun, type RunHost, type RunRecord, type RunRow, type WorkflowLastRun,
 } from '@/components/run';
-import type { RunSummary } from '@/components/runs/summary';
+import { workflowNameOf, type RunSummary } from '@/components/runs/summary';
 import { refusedAnswerMessage } from '@/lib/answers';
 import { OSS_BROWSER_HOST } from '@/lib/browserHost';
 import type { Orchestration } from '@/types/orchestration';
@@ -178,7 +178,7 @@ export function ossRunRow(
     return {
         id: run.run_id,
         workflowId: run.orchestration_id,
-        workflowName: wf?.name ?? null,
+        workflowName: workflowNameOf(wf, run),
         status: run.status,
         waitingForHuman: Boolean(run.waiting_for_human),
         startedAt: run.started_at ?? null,
@@ -225,7 +225,7 @@ export function ossRunRecord(data: any, workflow: Orchestration | null, schedule
     return {
         id: data.run_id,
         workflowId: data.orchestration_id ?? '',
-        workflowName: workflow?.name ?? null,
+        workflowName: workflowNameOf(workflow, data),
         status: data.status ?? 'running',
         waitingForHuman: Boolean(data.waiting_for_human),
         startedAt: data.started_at ?? null,

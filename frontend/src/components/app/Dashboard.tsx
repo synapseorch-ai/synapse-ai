@@ -38,7 +38,7 @@ import {
     weekRuns, weekStats, useClock, MoreToTry, moreToTry, type RunRecord, type RunRow, type ToolCall, type TryKey,
     type WaitingBrief,
 } from '@/components/run';
-import type { RunSummary } from '@/components/runs/summary';
+import { workflowNameOf, type RunSummary } from '@/components/runs/summary';
 import { pickStarters, SELF_HOSTED_STARTERS, StarterPrompts, WORK_IN, type Persona } from '@/components/starters';
 import { assistantChatHref } from '@/components/tabs';
 import { DELETED_WORKFLOW } from '@/components/run/model';
@@ -243,7 +243,7 @@ export function Dashboard({ docsMcp = false }: { docsMcp?: boolean }) {
         else if (i >= MAX_CARDS || records[r.run_id]) {
             more.push({
                 id: r.run_id,
-                workflowName: byWorkflow.get(r.orchestration_id)?.name ?? null,
+                workflowName: workflowNameOf(byWorkflow.get(r.orchestration_id), r),
                 prompt: record?.humanPrompt ?? null,
                 since: r.started_at ?? null,
             });

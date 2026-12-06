@@ -66,7 +66,7 @@ async def list_runs(limit: int = 20, workflow: str | None = None, before: str | 
     runs = await SharedState.list_runs(limit=max(1, min(limit, 200)),
                                        orchestration_ids={workflow} if workflow else None,
                                        before=_run_cursor(before) if before else None)
-    return await _with_scores(runs)
+    return await _with_names(await _with_scores(runs))
 
 
 def _run_cursor(before: str) -> tuple[datetime, str]:
@@ -102,6 +102,20 @@ async def runs_status(body: _RunTabs):
         if summary is not None:
             rows.append(summary)
     return {"runs": rows}
+
+
+async def _with_names(runs: list[dict]) -> list[dict]:
+    """Each run with its workflow's name, `None` once the workflow is deleted (F1784).
+
+    A screen that took the name from its own read of the workflows called every run's workflow deleted until that
+    read answered, or when it failed.
+    """
+    from core.store.resources import orchestration_names
+
+    names = await orchestration_names() if runs else {}
+    for run in runs:
+        run["orchestration_name"] = names.get(run.get("orchestration_id"))
+    return runs
 
 
 async def _with_scores(runs: list[dict]) -> list[dict]:
@@ -701,6 +715,7 @@ async def get_run_status(run_id: str, definition: bool = False):
         # written at its end (F1775).
         from core.orchestration.run_spend import so_far
         await so_far([body])
+        await _with_names([body])
         return body
     except FileNotFoundError:
         # Checkpoints are only written at step boundaries, so a run still inside
