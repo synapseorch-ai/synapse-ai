@@ -16,6 +16,11 @@
  * With `onEnabledChange` (F1452) the status column holds an On / Paused switch
  * and the row's menu Turn on / Pause; the product's `useScheduleSwitch` asks
  * before it turns one on and saves.
+ *
+ * The columns follow the list's own width, not the window's (F1783): the sidebar
+ * takes its share of the window, and at 1280 px the fixed columns left the name
+ * one letter. With less room what it starts goes to line 2; with less still,
+ * every fact does, as on a phone. The name always has the widest share.
  */
 import Link from 'next/link';
 import { Bot, CalendarClock, Pause, Power, Workflow } from 'lucide-react';
@@ -55,13 +60,18 @@ export function ScheduleList({
 
     const controls = Boolean(actions || onEnabledChange);
     // The switch sits before the next run's time, so its column is wider; the menu is one more button.
-    const cols = [
-        'minmax(0,1fr)', 'minmax(0,190px)', 'minmax(0,180px)', onEnabledChange ? '196px' : '150px', '170px',
+    const facts = [
+        'minmax(0,180px)', onEnabledChange ? '196px' : '150px', '170px',
         ...(controls ? [onEnabledChange ? `calc(${actions ? actionsWidth : '0px'} + 32px)` : actionsWidth] : []),
-    ].join(' ');
+    ];
+    const cols = ['minmax(0,1.3fr)', 'minmax(0,1fr)', ...facts].join(' ');
+    const midCols = ['minmax(0,1fr)', ...facts].join(' ');
     const phoneCols = ['minmax(0,1fr)', ...(controls ? ['auto'] : [])].join(' ');
-    const gridStyle = { '--cols': cols, '--cols-phone': phoneCols } as React.CSSProperties;
-    const grid = 'grid items-center gap-x-4 px-2.5 [grid-template-columns:var(--cols-phone)] lg:[grid-template-columns:var(--cols)]';
+    const gridStyle = { '--cols': cols, '--cols-mid': midCols, '--cols-phone': phoneCols } as React.CSSProperties;
+    const grid = cn(
+        'grid items-center gap-x-4 px-2.5 [grid-template-columns:var(--cols-phone)]',
+        '@[58rem]:[grid-template-columns:var(--cols-mid)] @[68rem]:[grid-template-columns:var(--cols)]',
+    );
 
     return (
         <div className={cn('grid gap-4', className)}>
@@ -71,10 +81,10 @@ export function ScheduleList({
                 {toolbar}
             </div>
             {rows.length === 0 ? empty : (
-            <div>
-                <div style={gridStyle} className={cn(grid, 'hidden h-8 border-b border-border text-xs font-medium text-text-faint lg:grid')}>
+            <div className="@container">
+                <div data-schedule-head style={gridStyle} className={cn(grid, 'hidden h-8 border-b border-border text-xs font-medium text-text-faint @[58rem]:grid')}>
                     <span aria-hidden>Schedule</span>
-                    <span aria-hidden>Starts</span>
+                    <span aria-hidden className="hidden @[68rem]:block">Starts</span>
                     <span aria-hidden>How often</span>
                     <span aria-hidden>Next run</span>
                     <span aria-hidden>Last run</span>
@@ -83,7 +93,7 @@ export function ScheduleList({
                 {shown.length === 0 ? (
                     <p className="px-2.5 py-10 text-center text-sm text-text-faint">No schedules match “{query}”.</p>
                 ) : (
-                    <ul aria-label="Schedules" className="m-0 list-none border-t border-border p-0 lg:border-t-0">
+                    <ul aria-label="Schedules" className="m-0 list-none border-t border-border p-0 @[58rem]:border-t-0">
                         {shown.map((row) => (
                             <Row
                                 key={row.id} row={row} clock={clock} grid={grid} gridStyle={gridStyle}
@@ -189,7 +199,7 @@ function Row({
     onEnabledChange?: (row: ScheduleListRow, on: boolean) => void; busy: boolean;
 }) {
     const stretch = 'after:absolute after:inset-0 after:content-[""]';
-    const cell = 'hidden min-w-0 whitespace-nowrap text-[13px] tabular-nums text-text-muted lg:block';
+    const cell = 'hidden min-w-0 whitespace-nowrap text-[13px] tabular-nums text-text-muted @[58rem]:block';
     return (
         <li
             data-schedule-row={row.id}
@@ -214,8 +224,8 @@ function Row({
                     {row.name}
                 </button>
             </span>
-            <span className="hidden min-w-0 lg:block"><TargetLabel row={row} /></span>
-            <span className="hidden min-w-0 lg:block"><WordsChip row={row} /></span>
+            <span className="hidden min-w-0 @[68rem]:block"><TargetLabel row={row} /></span>
+            <span className="hidden min-w-0 @[58rem]:block"><WordsChip row={row} /></span>
             <span className={cell}><Status row={row} clock={clock} onEnabledChange={onEnabledChange} busy={busy} /></span>
             <span className={cn(cell, 'truncate')}><LastRun row={row} clock={clock} runHref={runHref} /></span>
             {(actions || onEnabledChange) && (
@@ -237,8 +247,9 @@ function Row({
 
             {/* Line 2, under the name and across the row. */}
             <span style={{ gridColumn: '1 / -1' }} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-text-faint">
-                {/* What line 1 has no room for below `lg`. */}
-                <span className="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1 lg:hidden">
+                {/* What line 1 has no room for: every fact in a narrow list, what it starts alone in a middling one. */}
+                <span className="hidden min-w-0 @[58rem]:block @[68rem]:hidden"><TargetLabel row={row} /></span>
+                <span className="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1 @[58rem]:hidden">
                     <TargetLabel row={row} />
                     <WordsChip row={row} />
                     <span className="text-text-muted">Next <Status row={row} clock={clock} onEnabledChange={onEnabledChange} busy={busy} /></span>
