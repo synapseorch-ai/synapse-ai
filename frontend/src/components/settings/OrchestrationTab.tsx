@@ -2131,7 +2131,12 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
                             board={boardWorkflowId && boardCount !== null ? {
                                 count: boardCount,
                                 render: (close) => (
-                                    <OssBoardsHost><BoardPanel workflowId={boardWorkflowId} name={draft.name} onClose={close} /></OssBoardsHost>
+                                    <OssBoardsHost>
+                                        <BoardPanel
+                                            workflowId={boardWorkflowId} name={draft.name} onClose={close}
+                                            onRead={(b) => setBoardRead({ id: boardWorkflowId, count: b.open + b.claimed })}
+                                        />
+                                    </OssBoardsHost>
                                 ),
                             } : undefined}
                             renderSettings={(close) => (
