@@ -96,6 +96,9 @@ const CANCELLED_LINE = '[Cancelled]';
 /** How long a reopened run's journal stays quiet before its replay counts as caught up (M3a-2). */
 const REPLAY_QUIET_MS = 300;
 
+/** How often the canvas reads a running run's record again for what its steps have spent: as the run page does. */
+const SPEND_EVERY_MS = 3000;
+
 /** The newest entry of a step in a run's history, by its index. */
 function lastEntryOf(history: StepExecution[], stepId: string, status?: string): number {
     for (let i = history.length - 1; i >= 0; i--) {
@@ -1602,36 +1605,52 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
     // so the record is read again a moment after the steps move — a call's row is
     // written as its step closes — and once more when the run ends. The same read
     // keeps what the steps wrote, for each step's result on the canvas (F902).
-    const [liveSpend, setLiveSpend] = useState<{ runId: string; stepUsage: RunRecord['stepUsage']; sharedState: Record<string, unknown> } | null>(null);
+    const [liveSpend, setLiveSpend] = useState<{
+        runId: string; stepUsage: RunRecord['stepUsage']; sharedState: Record<string, unknown>;
+        /** The steps as they stood when it was read. */
+        history: StepExecution[];
+    } | null>(null);
+    // A step still working moves nothing for as long as it works and spends all the while (F1780): while the run
+    // runs, the record is read again every few seconds, each read asked once the last has answered.
+    const stepsMoved = runHistory.length > 0;
     useEffect(() => {
-        if (!runOnCanvas || !runId || runHistory.length === 0) return;
+        if (!runOnCanvas || !runId || (!stepsMoved && runStatus !== 'running')) return;
         let live = true;
-        const timer = window.setTimeout(async () => {
+        let timer = 0;
+        const read = async () => {
             try {
                 const res = await fetch(`/api/orchestrations/runs/${encodeURIComponent(runId)}`);
-                if (!res.ok) return;
-                const data = await res.json();
-                if (live) {
+                const data = res.ok ? await res.json() : null;
+                if (live && data) {
                     setLiveSpend({
                         runId,
                         stepUsage: data.step_usage && typeof data.step_usage === 'object' ? data.step_usage : undefined,
                         sharedState: data.shared_state && typeof data.shared_state === 'object' ? data.shared_state : {},
+                        history: runHistory,
                     });
                 }
             } catch { /* the times still show; the spend comes with the next read */ }
-        }, 2500);
+            if (live && runStatus === 'running') timer = window.setTimeout(read, SPEND_EVERY_MS);
+        };
+        timer = window.setTimeout(read, 2500);
         return () => { live = false; window.clearTimeout(timer); };
-    }, [runOnCanvas, runId, runHistory, runStatus]);
+    }, [runOnCanvas, runId, runHistory, stepsMoved, runStatus]);
     const lastSteps = useMemo(() => {
         if (!draft) return null;
         if (runOnCanvas) {
-            return stepTimes({
+            const read = liveSpend && liveSpend.runId === runId ? liveSpend : null;
+            const times = stepTimes({
                 status: runStatus,
                 waitingForHuman: runStatus === 'paused' && !!humanPrompt,
                 currentStepId: runStatus === 'paused' ? waitingStep : null,
                 history: runHistory,
-                stepUsage: liveSpend && liveSpend.runId === runId ? liveSpend.stepUsage : undefined,
+                stepUsage: read?.stepUsage,
             }, draft);
+            // A step that has ended since that read: until the next, its figure is the one from while it worked (F1780).
+            for (const h of read?.history ?? []) {
+                if (h.status === 'running' && typeof times[h.step_id]?.costUsd === 'number') times[h.step_id].soFar = true;
+            }
+            return times;
         }
         return newestRun ? stepTimes(newestRun, draft) : null;
     }, [draft, runOnCanvas, runStatus, humanPrompt, waitingStep, runHistory, newestRun, liveSpend, runId]);

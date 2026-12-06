@@ -10,6 +10,7 @@ import { reasonHeadline } from '@/lib/runErrors';
 import { Spinner } from '@/components/ui';
 import { StepIcon } from '../run/StepIcon';
 import { pillText } from '../run/model';
+import { RunCost } from '../run/RunCost';
 import { stepRole } from './roles';
 import { KIND_WORD, type AgentKind } from './agentKind';
 import { EditorBoundary } from './EditorBoundary';
@@ -314,7 +315,8 @@ function StepNodeComponent({ data, selected }: { data: any; selected?: boolean }
                     {runStatus === 'running' ? (
                         <>
                             <Spinner size={11} className={role === 'model' ? 'text-machine' : 'text-text-muted'} />
-                            Working
+                            {/* What the step has spent so far, once it has called a model (F1780). */}
+                            Working{typeof lastRun?.costUsd === 'number' && <span className="tabular-nums">· <RunCost run={{ status: runStatus, costUsd: lastRun.costUsd }} /></span>}
                         </>
                     ) : (
                         <>

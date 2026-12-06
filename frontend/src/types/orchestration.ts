@@ -272,7 +272,7 @@ export interface StepNodeData {
     /** The open canvas: the step says in words how the run stands (Working, Needs you), not only in its frame. */
     runDetail?: boolean;
     /** How the step went in the last run (Last run, M3a-2): `components/run`'s `StepTime`. */
-    lastRun?: { state: string; seconds: number | null; times?: number; costUsd?: number | null; credits?: number };
+    lastRun?: { state: string; seconds: number | null; times?: number; costUsd?: number | null; soFar?: boolean; credits?: number };
     /** The last run, now over, never reached this step: it is dimmed. */
     unreached?: boolean;
     /** The run on the canvas holds something of this step's to show (F902): its result button opens it. */

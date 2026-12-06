@@ -673,6 +673,7 @@ async def _step_usage(run) -> tuple[dict, list]:
     Best-effort, like the scores: a run page that failed to load because its
     usage rows could not be read would lose the run to save a breakdown of it.
     """
+    from core.orchestration.run_spend import is_open
     from core.orchestration.step_usage import calls_from_rows, sweep
     from core.usage_tracker import _ensure_pricing, get_usage_logs
 
@@ -681,7 +682,7 @@ async def _step_usage(run) -> tuple[dict, list]:
         if not rows:
             return {}, []
         return sweep(run.step_history or [], calls_from_rows(rows), unpriced=_unpriced(await _ensure_pricing()),
-                     run_id=run.run_id)
+                     run_id=run.run_id, live=is_open(run.status))
     except Exception:
         return {}, []
 

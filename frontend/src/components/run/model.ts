@@ -677,6 +677,8 @@ export type StepTime = {
     times?: number;
     /** What its model calls cost, its passes summed; absent when the record has no breakdown. */
     costUsd?: number | null;
+    /** The step is still working or waiting on a person: its cost is what it has spent so far (F1780). */
+    soFar?: boolean;
     /** Cloud: its credits, its passes summed. */
     credits?: number;
 };
@@ -712,6 +714,7 @@ export function stepTimes(
             seconds: seconds.get(row.stepId) ?? null,
             ...(row.times ? { times: row.times } : null),
             ...(usage ? { costUsd: usage.cost_usd } : null),
+            ...(usage && isLive(run.status) && (row.state === 'running' || row.state === 'waiting') ? { soFar: true } : null),
             ...(credits ? { credits } : null),
         };
     }
@@ -892,6 +895,25 @@ export function entrySpend(
     const usage = run.entryUsage ? run.entryUsage[index] ?? undefined : run.stepUsage?.[entry.step_id];
     const credits = run.entryCredits ? run.entryCredits[index] ?? undefined : run.stepCredits?.[entry.step_id];
     return { usage, credits };
+}
+
+/**
+ * What the pass a step is working on has cost so far (F1780). It has no history entry until it ends, so it is its
+ * step's spend less what the step's finished passes hold. `undefined` when it has called no model yet or the record
+ * does not say, and `null` when nothing prices its calls, which is never said as $0.
+ */
+export function workingCost(
+    run: Pick<RunRecord, 'history' | 'stepUsage' | 'entryUsage'>,
+    stepId: string,
+): number | null | undefined {
+    const step = run.stepUsage?.[stepId];
+    const passes = run.history.flatMap((h, i) => (h.step_id === stepId ? [i] : []));
+    if (!step || (passes.length > 0 && !run.entryUsage)) return undefined;
+    const held = passes.map((i) => run.entryUsage?.[i]).filter((u): u is StepUsage => Boolean(u));
+    if (step.turns <= held.reduce((n, u) => n + u.turns, 0)) return undefined;
+    if (step.cost_usd === null || held.length === 0) return step.cost_usd;
+    const cost = Math.round((step.cost_usd - held.reduce((sum, u) => sum + (u.cost_usd ?? 0), 0)) * 1e6) / 1e6;
+    return cost > 0 ? cost : null;
 }
 
 /** "1 credit", "0.1 credits", "3.2 credits". */
@@ -1082,20 +1104,21 @@ function shortDuration(seconds: number): string {
  * line however long the run or large the spend, and `full` for its title. Naveen saw a long run's minutes and cost
  * push the pill onto a second line, out of its 18 px.
  */
-export function pillText(time: Pick<StepTime, 'seconds' | 'times' | 'costUsd' | 'credits'>): { short: string; full: string } {
+export function pillText(time: Pick<StepTime, 'seconds' | 'times' | 'costUsd' | 'soFar' | 'credits'>): { short: string; full: string } {
     const times = time.times ? `${time.times}×` : null;
+    const soFar = time.soFar ? ' so far' : '';
     const cost = time.costUsd !== undefined && time.costUsd !== null ? time.costUsd : null;
     const full = [
         times,
         time.seconds !== null ? duration(time.seconds) : null,
         time.credits ? creditsText(time.credits) : null,
-        cost !== null ? money(cost) : null,
+        cost !== null ? `${money(cost)}${soFar}` : null,
     ].filter(Boolean).join(' · ');
     const short = [
         times,
         time.seconds !== null ? shortDuration(time.seconds) : null,
         time.credits ? (time.credits >= 1000 ? `${thousands(time.credits)} credits` : creditsText(time.credits)) : null,
-        cost !== null ? (cost >= 1000 ? `$${thousands(cost)}` : money(cost)) : null,
+        cost !== null ? `${cost >= 1000 ? `$${thousands(cost)}` : money(cost)}${soFar}` : null,
     ].filter(Boolean).join(' · ');
     return { short, full };
 }

@@ -46,6 +46,16 @@ own; it follows the stamped call it paid for, matched by its tokens, since the
 gateway settles as the call returns and the engine logs it a moment later. What
 carries no stamp — a row from before, a nested run's call (its own run's step,
 F284) — is swept by time, as before.
+
+## A step still working (F1780)
+
+A step's history entry is written when the step ends, so a step still working
+has none. With `live` (the run is open) a stamped call that no finished pass of
+its step holds is the step's own all the same: it counts in the step's figure
+and in no entry's. Before, it went to whichever finished step's window held it
+(a branch that ended beside it), to the step's finished pass before it, or
+nowhere, and the step said nothing of what it had spent. A run that has ended
+has no such step, and is swept as it was.
 """
 from __future__ import annotations
 
@@ -229,6 +239,11 @@ def _entry_for(call: Call, indexes: list[int], history: list[Any]) -> int:
     return started_before if started_before is not None else indexes[0]
 
 
+def _after_its_passes(call: Call, indexes: list[int], history: list[Any]) -> bool:
+    """Whether a stamped call came after every pass of its step so far had ended, or the step has none (F1780)."""
+    return all(limit is not None and call.at > limit for _, limit in (window(history[i]) for i in indexes))
+
+
 def _pays_for(payment: Payment, call: Call) -> bool:
     if payment.input_tokens is None or payment.output_tokens is None:
         return False
@@ -245,19 +260,24 @@ def sweep(
     *,
     unpriced: Callable[[str], bool] = lambda model: False,
     run_id: str | None = None,
+    live: bool = False,
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any] | None]]:
     """Each step's spend (passes summed), and each history entry's own.
 
     The second list is aligned with `history`: an entry that claimed no call is
     None. A call inside no window is left out rather than forced into the
     nearest step; the run's own total stays the authority. With `run_id`, a call
-    stamped with one of this run's steps is that step's first (F461).
+    stamped with one of this run's steps is that step's first (F461); with
+    `live`, the run is still open, and that holds for a step still working, which
+    has no entry yet (F1780).
     """
     history = list(history)
     calls = [c for c in calls if c.at is not None]
     payments = [p for p in payments if p.at is not None]
     entry_calls: list[list[Call]] = [[] for _ in history]
     entry_paid: list[list[Payment]] = [[] for _ in history]
+    #: By step, an open run's calls made in a pass that has no entry yet, and what paid for them (F1780).
+    working: dict[str, tuple[list[Call], list[Payment]]] = {}
 
     def step_of(entry: Any) -> str:
         step_id = str(entry.get("step_id") or "") if isinstance(entry, Mapping) else ""
@@ -271,13 +291,19 @@ def sweep(
         for i, entry in enumerate(history):
             if step_of(entry):
                 entries_of.setdefault(step_of(entry), []).append(i)
-        stamped: list[tuple[Call, int]] = []
+        stamped: list[tuple[Call, list[Payment]]] = []
         rest: list[Call] = []
         for c in calls:
-            if c.step and c.step[0] == run_id and c.step[1] in entries_of:
-                i = _entry_for(c, entries_of[c.step[1]], history)
+            step_id = c.step[1] if c.step and c.step[0] == run_id else None
+            passes = entries_of.get(step_id, []) if step_id else []
+            if step_id and live and _after_its_passes(c, passes, history):
+                mine_now, paid_now = working.setdefault(step_id, ([], []))
+                mine_now.append(c)
+                stamped.append((c, paid_now))
+            elif passes:
+                i = _entry_for(c, passes, history)
                 entry_calls[i].append(c)
-                stamped.append((c, i))
+                stamped.append((c, entry_paid[i]))
             else:
                 rest.append(c)
         calls = rest
@@ -288,7 +314,7 @@ def sweep(
                 unpaired.append(p)
                 continue
             stamped.remove(match)
-            entry_paid[match[1]].append(p)
+            match[1].append(p)
         payments = unpaired
 
     # Everything else by time, steps in history order, each claiming what its window holds.
@@ -321,6 +347,10 @@ def sweep(
         held = per_step.setdefault(step_of(entry), ([], []))
         held[0].extend(entry_calls[i])
         held[1].extend(entry_paid[i])
+    for step_id, (now_calls, now_paid) in working.items():
+        held = per_step.setdefault(step_id, ([], []))
+        held[0].extend(now_calls)
+        held[1].extend(now_paid)
 
     by_step = {sid: figure(c, p, unpriced=unpriced) for sid, (c, p) in per_step.items()}
     return by_step, per_entry

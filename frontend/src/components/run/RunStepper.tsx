@@ -13,7 +13,7 @@ import { useState } from 'react';
 import { cn } from '@/lib/cn';
 import type { Orchestration } from '@/types/orchestration';
 
-import { creditsText, duration, money, stepperRows, type RunRecord, type StepState } from './model';
+import { creditsText, duration, isLive, money, stepperRows, type RunRecord, type StepState } from './model';
 import { StepDetail, hasDetail } from './StepDetail';
 import { StepIcon, typeLabel } from './StepIcon';
 
@@ -39,7 +39,9 @@ export function RunStepper({ run, workflow }: { run: RunRecord; workflow: Orches
         <ol aria-label="Steps" className="grid">
             {rows.map((row) => {
                 const entry = row.index !== undefined ? run.history[row.index] : undefined;
-                const usage = entry ? run.stepUsage?.[entry.step_id] : undefined;
+                const usage = run.stepUsage?.[row.stepId];
+                // A step the run is still in: what it has spent so far (F1780).
+                const soFar = isLive(run.status) && (row.state === 'running' || row.state === 'waiting') ? ' so far' : '';
                 const expandable = Boolean(entry && hasDetail(entry, run.sharedState, usage));
                 const isOpen = open.has(row.stepId);
                 const state = STATE[row.state];
@@ -50,7 +52,7 @@ export function RunStepper({ run, workflow }: { run: RunRecord; workflow: Orches
                     row.times ? `ran ${row.times} times` : null,
                     row.state === 'done' && typeof took === 'number' ? duration(took) : null,
                     credits ? creditsText(credits) : null,
-                    usage && usage.cost_usd !== null && usage.turns > 0 ? money(usage.cost_usd) : null,
+                    usage && usage.cost_usd !== null && usage.turns > 0 ? `${money(usage.cost_usd)}${soFar}` : null,
                 ].filter(Boolean).join(' · ');
                 const name = <span className={cn('truncate font-medium', row.state === 'not-reached' ? 'text-text-muted' : 'text-text')}>{row.name}</span>;
                 return (
