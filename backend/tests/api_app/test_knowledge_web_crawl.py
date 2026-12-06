@@ -1493,3 +1493,83 @@ class TestAPageThatNeedsJavaScript:
         assert len(renderer.calls) == 2
         indexed = [r for r in (await docs(kb["id"])).values() if r.status == "indexed"]
         assert len(indexed) == 3  # the index page and two rendered apps; the other two keep F1660's words
+
+
+#: A page served hidden until its own script shows it (F1776): `{body}` is the body's attributes.
+_HIDDEN_UNTIL_SCRIPT = ('<!doctype html><html><head><title>Repairs | Harbor &amp; Pine</title></head><body {body}>'
+                        '{inner}<script>document.body.removeAttribute("style")</script></body></html>')
+
+
+class TestAPageHiddenUntilItsScriptRuns:
+    """A page whose body is hidden until its script runs is read as any page is. One with no words of its own is
+    rendered, and without Chromium says it needs JavaScript: its doctype and title are never indexed as the page
+    (F1776)."""
+
+    def _serve(self, inner: str, *, body: str = 'style="visibility: hidden;"', etag: str | None = None) -> None:
+        status, headers, data = _raw(_HIDDEN_UNTIL_SCRIPT.format(body=body, inner=inner))
+        _Site.pages["/repairs"] = (status, {**headers, **({"ETag": etag} if etag else {})}, data)
+
+    async def test_a_hidden_body_is_read_without_a_render(self, on, site, jobs, indexer, renderer):
+        self._serve("<h1>Boat repair</h1><p>We restore wooden boats.</p>")
+        kb = await _kb(on)
+        await add(on, kb["id"], f"{site}/repairs", kind="page")
+        await drain(jobs)
+        [row] = (await docs(kb["id"])).values()
+        assert row.status == "indexed" and renderer.calls == []
+        assert get_blob_store().get(f"vault/{row.path}").endswith(
+            f"source_url: {site}/repairs\n---\n\n# Boat repair\n\nWe restore wooden boats.\n")
+
+    @pytest.mark.parametrize("body, inner", [
+        ('style="visibility: hidden;"', '<div id="root"></div>'),
+        ("", '<div style="opacity:0"><h1>Boat repair</h1><p>We restore wooden boats.</p></div>'),
+        ('style="visibility:hidden"', 'Obey me.<p style="visibility:visible">We restore wooden boats.</p>'),
+    ], ids=["no words of its own", "one faded-in wrapper", "a hidden page that shows a part"])
+    async def test_what_the_plain_read_cannot_settle_is_rendered(self, body, inner, on, site, jobs, indexer, renderer):
+        from core.knowledge import render
+
+        self._serve(inner, body=body)
+        renderer.answer = lambda url: render.Rendered(
+            html='<!doctype html><html><head><title>Repairs</title></head><body style=""><div style="opacity: 1">'
+                 "<p>The words a reader sees.</p></div></body></html>", url=url)
+        kb = await _kb(on)
+        await add(on, kb["id"], f"{site}/repairs", kind="page")
+        await drain(jobs)
+        assert len(renderer.calls) == 1
+        [row] = (await docs(kb["id"])).values()
+        assert row.status == "indexed"
+        assert get_blob_store().get(f"vault/{row.path}").endswith("---\n\nThe words a reader sees.\n")
+
+    @pytest.mark.parametrize("body, inner", [
+        ('style="visibility: hidden;"', '<div id="root"></div>'),
+        ("", '<div style="opacity:0"><h1>Boat repair</h1><p>We restore wooden boats.</p></div>'),
+    ], ids=["no words of its own", "one faded-in wrapper"])
+    async def test_without_chromium_it_is_skipped_never_indexed_as_its_title(self, body, inner, on, site, jobs, indexer,
+                                                                             renderer):
+        self._serve(inner, body=body)
+        kb = await _kb(on)
+        await add(on, kb["id"], f"{site}/repairs", kind="page")
+        [row] = (await docs(kb["id"])).values()
+        assert (row.status, row.status_reason, row.sha256) == ("skipped", "empty_document", None)
+        assert row.error == ("The page has no readable text; it may need JavaScript to render, which is not read "
+                             "yet.")
+
+    async def test_a_page_kept_as_its_title_before_is_read_whole_by_the_next_crawl(self, on, site, jobs, indexer,
+                                                                                   monkeypatch):
+        """The site answers 304 to the page's old validator, so without a whole read it would stay its title for good."""
+        from core.knowledge.parse.html import HtmlExtract
+
+        self._serve("<h1>Boat repair</h1><p>We restore wooden boats.</p>", etag='"v1"')
+        read = web._render
+        with monkeypatch.context() as before:  # the file an earlier version wrote for it
+            before.setattr(web, "_render", lambda *a: (read(*a)[0], HtmlExtract(
+                markdown="html\n\n\n\nRepairs | Harbor & Pine", title="Repairs | Harbor & Pine", hidden_removed=1)))
+            kb = await _kb(on)
+            await add(on, kb["id"], f"{site}/repairs", kind="page")
+            await drain(jobs)
+        [row] = (await docs(kb["id"])).values()
+        assert "We restore" not in get_blob_store().get(f"vault/{row.path}")
+        for asked in (None, '"v1"'):  # read whole once; then its validator is sent again
+            await add(on, kb["id"], f"{site}/repairs", kind="page")
+            await drain(jobs)
+            assert _Site.hits[-1] == ("/repairs", asked)
+            assert "We restore wooden boats." in get_blob_store().get(f"vault/{row.path}")
