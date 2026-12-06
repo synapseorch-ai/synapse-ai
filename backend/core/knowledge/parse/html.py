@@ -325,6 +325,16 @@ def _metadata(soup, url: str | None) -> dict[str, Any]:
 
 # ── to Markdown ────────────────────────────────────────────────────────────────
 
+#: Where a block begins or ends in text read inline, until `_lines` makes it a line break.
+_EDGE = "\x1e"
+
+
+def _lines(text: str) -> str:
+    """Text read inline, as lines: each block in it on its own, so two paragraphs never run together (F1792)."""
+    parts = (part.strip() for part in text.split(_EDGE))
+    return "\n".join(_SPACE.sub(" ", line).strip() for part in parts if part for line in part.split("\n"))
+
+
 class _Markdown:
     def __init__(self) -> None:
         self.blocks: list[str] = []
@@ -343,11 +353,11 @@ class _Markdown:
         if node.name in ("code", "kbd", "samp") and node.parent is not None and node.parent.name != "pre":
             text = node.get_text()
             return f"`{text}`" if text.strip() else text
-        return "".join(self._inline(c) for c in node.children)
+        text = "".join(self._inline(c) for c in node.children)
+        return f"{_EDGE}{text}{_EDGE}" if node.name in _BLOCK else text
 
     def _text(self, node) -> str:
-        text = self._inline(node)
-        return "\n".join(_SPACE.sub(" ", line).strip() for line in text.split("\n")).strip()
+        return _lines(self._inline(node)).strip()
 
     def _children(self, node) -> None:
         from bs4 import NavigableString
@@ -355,7 +365,7 @@ class _Markdown:
         run: list[str] = []
 
         def flush() -> None:
-            text = "\n".join(_SPACE.sub(" ", line).strip() for line in "".join(run).split("\n")).strip()
+            text = _lines("".join(run)).strip()
             if text:
                 self.blocks.append(text)
             run.clear()
@@ -408,11 +418,34 @@ class _Markdown:
             self._children(node)
 
     def _table(self, node) -> None:
-        rows = []
+        """The table's own rows: those of a table inside it are that one's (F1792).
+
+        A row that holds another table lays out a page, as an email's do, and is read as what its cells hold. The rows
+        between such rows are a table of facts.
+        """
+        facts: list[list] = []
         for tr in node.find_all("tr"):
-            cells = [self._text(c).replace("\n", " ").replace("|", "\\|") for c in tr.find_all(["th", "td"])]
-            if any(cells):
-                rows.append(cells)
+            if tr.find_parent("table") is not node:
+                continue
+            cells = [c for c in tr.find_all(["th", "td"]) if c.find_parent("tr") is tr]
+            if any(c.find("table") is not None for c in cells):
+                self._facts(facts)
+                facts = []
+                for c in cells:
+                    self._children(c)
+            else:
+                facts.append(cells)
+        self._facts(facts)
+
+    def _facts(self, table: list[list]) -> None:
+        """Rows with no table inside them, as a Markdown table; a column with no heading cell, as what its cells hold."""
+        if all(len(cells) < 2 and all(c.name == "td" for c in cells) for cells in table):
+            for cells in table:
+                for c in cells:
+                    self._children(c)
+            return
+        rows = [[self._text(c).replace("\n", " ").replace("|", "\\|") for c in cells] for cells in table]
+        rows = [cells for cells in rows if any(cells)]
         if not rows:
             return
         width = max(len(r) for r in rows)
