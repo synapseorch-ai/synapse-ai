@@ -44,8 +44,13 @@ stamp in the row's `details`, and `sweep` gives a stamped call of this run to it
 step before any window is read. A wallet's settle (cloud) has no step of its
 own; it follows the stamped call it paid for, matched by its tokens, since the
 gateway settles as the call returns and the engine logs it a moment later. What
-carries no stamp — a row from before, a nested run's call (its own run's step,
-F284) — is swept by time, as before.
+carries no stamp (a row from before) is swept by time, as before.
+
+A nested run's call carries its own run's step (F284). Its run's id names the
+step of this run that started it, so the call is that step's (F1791): by time
+alone, two steps of one Parallel that each run a workflow share their windows,
+and the first to finish took both runs' calls. An id that names no step is swept
+by time.
 
 ## A step still working (F1780)
 
@@ -66,6 +71,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
+
+from core.run_ids import step_that_started
 
 #: How far past an exact end a call may still be the step's.
 EXACT_SLACK = timedelta(seconds=0.5)
@@ -239,6 +246,13 @@ def _entry_for(call: Call, indexes: list[int], history: list[Any]) -> int:
     return started_before if started_before is not None else indexes[0]
 
 
+def _step_here(call: Call, run_id: str) -> str | None:
+    """The step of `run_id` a stamped call was made for: its own, or the one whose nested run made it (F1791)."""
+    if call.step is None:
+        return None
+    return call.step[1] if call.step[0] == run_id else step_that_started(run_id, call.step[0])
+
+
 def _after_its_passes(call: Call, indexes: list[int], history: list[Any]) -> bool:
     """Whether a stamped call came after every pass of its step so far had ended, or the step has none (F1780)."""
     return all(limit is not None and call.at > limit for _, limit in (window(history[i]) for i in indexes))
@@ -267,8 +281,8 @@ def sweep(
     The second list is aligned with `history`: an entry that claimed no call is
     None. A call inside no window is left out rather than forced into the
     nearest step; the run's own total stays the authority. With `run_id`, a call
-    stamped with one of this run's steps is that step's first (F461); with
-    `live`, the run is still open, and that holds for a step still working, which
+    stamped with one of this run's steps, or made by a run nested under one
+    (F1791), is that step's first (F461); with `live`, the run is still open, and that holds for a step still working, which
     has no entry yet (F1780).
     """
     history = list(history)
@@ -294,7 +308,7 @@ def sweep(
         stamped: list[tuple[Call, list[Payment]]] = []
         rest: list[Call] = []
         for c in calls:
-            step_id = c.step[1] if c.step and c.step[0] == run_id else None
+            step_id = _step_here(c, run_id)
             passes = entries_of.get(step_id, []) if step_id else []
             if step_id and live and _after_its_passes(c, passes, history):
                 mine_now, paid_now = working.setdefault(step_id, ([], []))
