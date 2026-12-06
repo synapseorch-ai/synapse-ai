@@ -252,7 +252,7 @@ function Row({
                 <span className="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1 @[58rem]:hidden">
                     <TargetLabel row={row} />
                     <WordsChip row={row} />
-                    <span className="text-text-muted">Next <Status row={row} clock={clock} onEnabledChange={onEnabledChange} busy={busy} /></span>
+                    <span className="inline-flex items-center gap-1.5 text-text-muted">Next <Status row={row} clock={clock} onEnabledChange={onEnabledChange} busy={busy} /></span>
                     <span className="text-text-muted">Last <LastRun row={row} clock={clock} runHref={runHref} /></span>
                 </span>
                 {row.sub && <span className="min-w-0 max-w-full truncate text-text-muted" title={row.sub}>{row.sub}</span>}
