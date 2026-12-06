@@ -205,6 +205,32 @@ class TestActivityAndUsage:
         code, out, _ = await synapse("usage", "--by", "agent")
         assert code == 0 and "Spender" in out and "1,500" in out
 
+    async def test_usage_says_the_tokens_the_screens_say(self, synapse, seed_agent):
+        """With the prompt cache's, as a run's and Home's are (F1778); tokens in and out stay as they were."""
+        from core.usage_tracker import log_usage
+
+        agent = await seed_agent(name="Spender")
+        await log_usage(model="claude-haiku-4-5", provider="anthropic", input_tokens=412, output_tokens=187,
+                        cache_read_tokens=8421, context_chars=0, session_id="s1", agent_id=agent["id"], source="chat")
+        code, out, _ = await synapse("usage", "--by", "agent")
+        head = next(line for line in out.splitlines() if "TOKENS IN" in line)
+        assert code == 0 and head.split()[-2:] == ["TOKENS", "CALLS"], head
+        row = next(line for line in out.splitlines() if "Spender" in line).split()
+        assert row[-4:] == ["412", "187", "9,020", "1"], row
+
+    async def test_a_host_that_gives_no_such_total_has_no_column_for_it(self, synapse):
+        from core.product_tools import usage
+
+        async def host(since, by):
+            return [{"key": "m", "cost_usd": 0.5, "input_tokens": 900, "output_tokens": 80, "calls": 3}]
+        usage.set_usage_source(host)
+        try:
+            code, out, _ = await synapse("usage", "--by", "model")
+        finally:
+            usage.set_usage_source(None)
+        head = next(line for line in out.splitlines() if "TOKENS IN" in line)
+        assert code == 0 and head.split()[-3:] == ["TOKENS", "OUT", "CALLS"], head
+
 
 # ── Boards ──────────────────────────────────────────────────────────────────
 

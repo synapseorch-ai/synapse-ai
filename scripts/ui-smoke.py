@@ -11049,9 +11049,11 @@ async def check_usage_bars(browser) -> str:
 @check
 async def check_usage_sessions(browser) -> str:
     """Sessions are the runs list's rows (M2g): a row opens in place to its per-turn table, and Load more shows the
-    next 15."""
+    next 15. A session's tokens count the prompt cache's (F1778), so an opened row says how many those were beside
+    its in and out, and the three add up to the row's figure; one with none says in and out alone."""
+    cached = {**_usage_sessions(1)[0], "input_tokens": 400, "output_tokens": 200, "total_tokens": 9000}
     routes = [r for r in _SMOKE_USAGE if r[0] != "**/api/usage/summary"] + [
-        ("**/api/usage/summary", _answer({**USAGE_STUB, "by_session": _usage_sessions(20)})),
+        ("**/api/usage/summary", _answer({**USAGE_STUB, "by_session": [cached, *_usage_sessions(20)[1:]]})),
         ("**/api/usage/logs*", _answer({"logs": []}))]
     ctx, page = await _usage_page(browser, routes)
     try:
@@ -11063,12 +11065,17 @@ async def check_usage_sessions(browser) -> str:
         if await row.get_attribute("aria-expanded") != "true":
             raise AssertionError("the row did not open")
         await page.get_by_text("Per-turn breakdown").first.wait_for(timeout=5_000)
+        await page.get_by_role("button", name="sess_smoke_01").click()
+        await page.get_by_text("Per-turn breakdown").nth(1).wait_for(timeout=5_000)
+        in_out = [" ".join(t.split()) for t in await page.locator("dt:text-is('In / Out') + dd").all_inner_texts()]
+        if in_out != ["400 / 200 · 8.4K cached", "10 / 5"]:
+            raise AssertionError(f"two opened rows say in and out as {in_out}")
         await page.get_by_role("button", name="Load more (5 remaining)").click()
         await page.wait_for_function("() => document.querySelectorAll('[data-usage-session]').length === 20",
                                      timeout=5_000)
     finally:
         await ctx.close()
-    return "15 rows, a row opens to its turns, Load more shows the other 5"
+    return "15 rows, a row opens to its turns and says its cached tokens, Load more shows the other 5"
 
 
 #: Every Settings tab M2g redesigned, and Usage.
