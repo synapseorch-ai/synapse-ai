@@ -292,6 +292,9 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
         return () => window.removeEventListener(RESOURCE_SAVED_EVENT, onSaved);
     }, [dirty, selectedOrchId, loadSavedOrchestration]);
     const [agents, setAgents] = useState<any[]>([]);
+    // Whether the agents have been read: until they are, a step's agent is not yet known, never missing (F1785).
+    const [agentsRead, setAgentsRead] = useState(false);
+    const checkedAgents = agentsRead ? agents : undefined;
     // Knowledge (R1): its Retrieve and Ingest steps are offered only while it is
     // on, and their pickers list the workspace's knowledge bases.
     const knowledgeEnabled = useKnowledgeEnabled() === true;
@@ -476,7 +479,9 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
         }).catch(() => {}).finally(() => setListLoaded(true));
 
         fetch('/api/agents').then(r => r.json()).then(data => {
-            setAgents(Array.isArray(data) ? data : []);
+            if (!Array.isArray(data)) return;
+            setAgents(data);
+            setAgentsRead(true);
         }).catch(() => {});
 
         // A step's models are every picker's (F1603: not a signed-out CLI's).
@@ -881,7 +886,7 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
                     setOrchestrations([...orchestrations, saved]);
                 }
                 markSaved(saved);
-                const { errorCount } = validateOrchestration(saved, agents);
+                const { errorCount } = validateOrchestration(saved, checkedAgents);
                 if (errorCount > 0) {
                     showToast(`Saved, with ${errorCount} configuration error${errorCount !== 1 ? 's' : ''} still to fix`, 'warning');
                 } else {
@@ -1266,7 +1271,7 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
         // Errors are exactly the class the engine would fail on mid-run —
         // dangling targets, an agent step with no agent. Block here, where the
         // author can still fix them, instead of three steps into a paid run.
-        const { errorCount } = validateOrchestration(draft, agents);
+        const { errorCount } = validateOrchestration(draft, checkedAgents);
         if (errorCount > 0) {
             showToast(`Fix ${errorCount} configuration error${errorCount !== 1 ? 's' : ''} before running — see the marked steps`, 'error');
             return;
@@ -2092,6 +2097,7 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
                             shapeNotes={shapeNotes}
                             onChange={updateOrchestration}
                             agents={agents}
+                            agentsRead={agentsRead}
                             workflowNames={workflowNames}
                             knowledgeEnabled={knowledgeEnabled}
                             selectedStepId={selectedStepId}
@@ -2101,6 +2107,7 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
                                     frame="card"
                                     step={step}
                                     agents={agents}
+                                    agentsRead={agentsRead}
                                     allStepIds={allStepIds}
                                     onUpdate={updateStep}
                                     onDelete={() => deleteStep(step.id)}

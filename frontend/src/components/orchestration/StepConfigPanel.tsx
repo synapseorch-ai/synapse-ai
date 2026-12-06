@@ -36,6 +36,8 @@ import { TRANSFORM_NEEDS_CODE } from './workbench/stepCommands';
 interface StepConfigPanelProps {
     step: StepConfig;
     agents: any[];
+    /** Whether the host has read its agents; until it has, no step's agent is called missing (F1785). */
+    agentsRead?: boolean;
     allStepIds: { id: string; name: string }[];
     onUpdate: (step: StepConfig) => void;
     onDelete: () => void;
@@ -128,7 +130,7 @@ const MIN_WIDTH = 320;
 const MAX_WIDTH = 640;
 
 export function StepConfigPanel({
-    step, agents, allStepIds, onUpdate, onDelete, onClose, isEntry, onSetEntry,
+    step, agents, agentsRead = true, allStepIds, onUpdate, onDelete, onClose, isEntry, onSetEntry,
     availableModels, modelHints, orchestration, showVaultHints = true, canRunCode = true,
     codeRunnerNote = SELF_HOSTED_RUNNER_NOTE, semanticCacheNote = SELF_HOSTED_SEMANTIC_NOTE, readOnly = false,
     knowledgeEnabled = false, knowledgeBases, frame = 'docked', lead, tasksPriced = false, workflows, browserSessions, browserRecordings,
@@ -179,8 +181,8 @@ export function StepConfigPanel({
     );
     const issues = useMemo(() => {
         if (!orchestration) return [];
-        return validateOrchestration(orchestration, agents).byStep[step.id] || [];
-    }, [orchestration, agents, step.id]);
+        return validateOrchestration(orchestration, agentsRead ? agents : undefined).byStep[step.id] || [];
+    }, [orchestration, agents, agentsRead, step.id]);
 
     // ── Guarded type change ────────────────────────────────────────────────
     const [pendingType, setPendingType] = useState<StepType | null>(null);

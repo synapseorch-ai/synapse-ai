@@ -54,6 +54,7 @@ function stepsToNodes(
     settled?: boolean,
     workflowNames?: Record<string, string>,
     stepResults?: StepResults | null,
+    agentsRead = true,
 ): Node<StepNodeData>[] {
     return steps.map((step) => {
         const agent = agents.find((a: any) => a.id === step.agent_id);
@@ -65,7 +66,7 @@ function stepsToNodes(
                 step,
                 isEntry: step.id === entryStepId,
                 isSelected: step.id === selectedStepId,
-                agentName: agent?.name,
+                agentName: agent?.name ?? (!agentsRead && step.agent_id ? 'Loading agent…' : undefined),
                 workflowName: step.type === 'workflow' && step.workflow_id ? workflowNames?.[step.workflow_id] : undefined,
                 agentKind: step.type === 'agent' && agent ? agentKind(agent) : undefined,
                 runStatus: runStatuses?.[step.id] as StepNodeData['runStatus'],
@@ -304,6 +305,8 @@ const noop = () => {};
 export interface WorkflowGraphOptions {
     orchestration: Orchestration;
     agents: any[];
+    /** Whether the host has read its agents; until it has, no step's agent is called missing (F1785). */
+    agentsRead?: boolean;
     /** Workflow id → name, for a Workflow step's card (E3); a host without the list shows none. */
     workflowNames?: Record<string, string>;
     selectedStepId: string | null;
@@ -329,6 +332,7 @@ export interface WorkflowGraphOptions {
 export function useWorkflowGraph({
     orchestration,
     agents,
+    agentsRead = true,
     workflowNames,
     selectedStepId,
     onSelectStep,
@@ -349,13 +353,13 @@ export function useWorkflowGraph({
     // A preview has no draft to fix, and its agents may be local ids the
     // validator would call missing.
     const issuesByStep = useMemo(
-        () => (flags.issues ? validateOrchestration(orchestration, agents).byStep : NO_ISSUES),
-        [flags.issues, orchestration, agents]
+        () => (flags.issues ? validateOrchestration(orchestration, agentsRead ? agents : undefined).byStep : NO_ISSUES),
+        [flags.issues, orchestration, agents, agentsRead]
     );
 
     const computedNodes = useMemo(
-        () => stepsToNodes(orchestration.steps, orchestration.entry_step_id, agents, selectedStepId, runStepStatuses, issuesByStep, runStepErrors, runDetail, stepTimes, settled, workflowNames, stepResults),
-        [orchestration.steps, orchestration.entry_step_id, agents, selectedStepId, runStepStatuses, issuesByStep, runStepErrors, runDetail, stepTimes, settled, workflowNames, stepResults]
+        () => stepsToNodes(orchestration.steps, orchestration.entry_step_id, agents, selectedStepId, runStepStatuses, issuesByStep, runStepErrors, runDetail, stepTimes, settled, workflowNames, stepResults, agentsRead),
+        [orchestration.steps, orchestration.entry_step_id, agents, selectedStepId, runStepStatuses, issuesByStep, runStepErrors, runDetail, stepTimes, settled, workflowNames, stepResults, agentsRead]
     );
     const computedEdges = useMemo(
         () => stepsToEdges(orchestration.steps, flags.edits),
