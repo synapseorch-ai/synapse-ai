@@ -21,8 +21,9 @@ from core.product_tools.roles import Role
 GROUPS = ("day", "agent", "model")
 MAX_DAYS = 90
 
-#: `source(since, by) -> rows`, each `{key, cost_usd, input_tokens, output_tokens, calls}` and, where the host
-#: charges for models of its own, `charged_usd`: largest spend first (by day: oldest first). `cost_usd` is the
+#: `source(since, by) -> rows`, each `{key, cost_usd, input_tokens, output_tokens, calls}`, `total_tokens` where the
+#: host has it (what a run's tokens count: in, out, and the prompt cache's reads and writes, F1778) and, where the
+#: host charges for models of its own, `charged_usd`: largest spend first (by day: oldest first). `cost_usd` is the
 #: estimate of what each provider bills the workspace; `charged_usd` is what the host took. They are never added.
 Source = Callable[[datetime, str], Awaitable[list[dict]]]
 
@@ -36,18 +37,24 @@ def set_usage_source(source: Source | None) -> None:
 
 
 async def _from_the_log(since: datetime, by: str) -> list[dict]:
-    from sqlalchemy import func, select
+    from sqlalchemy import case, func, select
 
     from core.store import session
     from core.store.models import UsageLogDB
     from core.tenancy import get_tenant
 
+    # A call's own total, as the screens count it; a row kept with none (imported) counts its parts.
+    own = func.coalesce(UsageLogDB.total_tokens, 0)
+    parts = [func.coalesce(c, 0) for c in (UsageLogDB.input_tokens, UsageLogDB.output_tokens,
+                                           UsageLogDB.cache_read_tokens, UsageLogDB.cache_write_tokens)]
+    tokens = case((own > 0, own), else_=parts[0] + parts[1] + parts[2] + parts[3])
     key = {"day": func.date(UsageLogDB.timestamp), "agent": UsageLogDB.agent_id, "model": UsageLogDB.model}[by]
     stmt = (
         select(key.label("key"),
                func.coalesce(func.sum(UsageLogDB.estimated_cost), 0.0),
                func.coalesce(func.sum(UsageLogDB.input_tokens), 0),
                func.coalesce(func.sum(UsageLogDB.output_tokens), 0),
+               func.coalesce(func.sum(tokens), 0),
                func.count())
         # What the Usage screen counts (`usage_tracker.get_usage_summary`): every call but a compaction event, which
         # costs nothing; an embedding is spend too (F1297: left out here, the CLI's total was not the screen's).
@@ -58,8 +65,9 @@ async def _from_the_log(since: datetime, by: str) -> list[dict]:
     async with session() as s:
         rows = (await s.execute(stmt)).all()
     out = [{"key": str(k) if k is not None else "unknown", "cost_usd": round(float(cost or 0), 6),
-            "input_tokens": int(tin or 0), "output_tokens": int(tout or 0), "calls": int(n or 0)}
-           for k, cost, tin, tout, n in rows]
+            "input_tokens": int(tin or 0), "output_tokens": int(tout or 0), "total_tokens": int(total or 0),
+            "calls": int(n or 0)}
+           for k, cost, tin, tout, total, n in rows]
     if by == "day":
         return sorted(out, key=lambda r: r["key"])
     return sorted(out, key=lambda r: (-r["cost_usd"], r["key"]))
@@ -89,6 +97,8 @@ async def _usage(caller: Any, args: dict[str, Any]) -> dict:
              "input_tokens": sum(r["input_tokens"] for r in rows),
              "output_tokens": sum(r["output_tokens"] for r in rows),
              "calls": sum(r["calls"] for r in rows)}
+    if all("total_tokens" in r for r in rows):  # a part of the rows' would be no total
+        total["total_tokens"] = sum(r["total_tokens"] for r in rows)
     note = "cost_usd is estimated from each provider's listed prices; a model with no price counts $0."
     if any("charged_usd" in r for r in rows):
         # What the host took for its own models: a fact, kept apart from the estimate (cloud's ledger).
@@ -105,9 +115,9 @@ def entries() -> list[ProductTool]:
         name="get_usage",
         description=(
             "What this workspace spent on models over a window of N days (default 7, at most 90): estimated dollars, "
-            "tokens in and out, and model calls, summed by day, agent or model, with the total. With `timezone`, a "
-            "day is the person's own from midnight; without it, the window is rolling. Its `window` says which, in "
-            "words to use as they are."
+            "tokens (total_tokens has the prompt cache's beside in and out), and model calls, summed by day, agent "
+            "or model, with the total. With `timezone`, a day is the person's own from midnight; without it, the "
+            "window is rolling. Its `window` says which, in words to use as they are."
         ),
         input_schema={"type": "object", "properties": {
             "days": {"type": "integer", "minimum": 1, "maximum": MAX_DAYS, "description": "How many days back."},
