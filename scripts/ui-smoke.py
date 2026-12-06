@@ -15688,6 +15688,58 @@ async def check_heartbeat(browser) -> str:
     return "Every 15 minutes, with when there's work whole beneath it; the drawer waits for work, wakes, 40 a day"
 
 
+_F1783_SCHEDULES = [
+    {"id": f"sch_f1783_{i}", "name": name, "enabled": True, "created_at": _NOW, "target_type": "orchestration",
+     "target_id": "orch_f1783", "description": "Every 15 minutes, only while its board has open cards", "prompt": "go",
+     "schedule_type": "interval", "interval_value": 15, "interval_unit": "minutes", "run_when": "has_work",
+     "wake_on_new_task": True, "next_run_at": _NOW, "last_run_at": _NOW if i else None}
+    for i, name in enumerate(("Harbor order desk", "New Office Onboarding"))]
+
+
+@check
+async def check_schedulenames(browser) -> str:
+    """A schedule's name is read whole at every window width (F1783).
+
+    The table's other columns had fixed widths, so from 1024 to about 1400 px wide the name had what was left: one
+    letter at 1280, with "Schedule" and "Starts" drawn over each other. What it starts, how often, and when it runs next
+    are each on the row once too."""
+    said = []
+    for width in (1024, 1280, 1366, 1440, 1600, PHONE[0]):
+        ctx = await browser.new_context(viewport={"width": width, "height": 800})
+        await ctx.route("**/api/schedules", _answer(_F1783_SCHEDULES))
+        await ctx.route("**/api/orchestrations", _answer([{"id": "orch_f1783", "name": "Smoke desk", "steps": []}]))
+        page = await ctx.new_page()
+        try:
+            await page.goto(f"{APP}/schedules", wait_until="domcontentloaded")
+            await page.locator("[data-schedule-row]").first.wait_for(timeout=30_000)
+            await asyncio.sleep(1.0)
+            found = await page.evaluate("""() => {
+              const seen = (e) => e.getClientRects().length > 0;
+              const rows = [...document.querySelectorAll('[data-schedule-row]')].map((row) => {
+                const name = row.querySelector('[data-row-open]');
+                return { name: name.textContent, whole: name.scrollWidth <= name.clientWidth + 1,
+                         starts: [...row.querySelectorAll('[title="Smoke desk"]')].filter(seen).length,
+                         words: [...row.querySelectorAll('[data-schedule-words]')].filter(seen).length,
+                         out: row.scrollWidth > row.clientWidth + 1 };
+              });
+              const head = [...document.querySelectorAll('[data-schedule-head] > span')].filter((e) => seen(e) && e.textContent);
+              const texts = head.map((e) => { const r = document.createRange(); r.selectNodeContents(e);
+                                              const b = r.getBoundingClientRect(); return [b.left, b.right]; });
+              return { rows, crossed: texts.some((t, i) => i && t[0] < texts[i - 1][1]) };
+            }""")
+            for row in found["rows"]:
+                if not row["whole"]:
+                    raise AssertionError(f"at {width} px the name {row['name']!r} is cut off")
+                if row["starts"] != 1 or row["words"] != 1 or row["out"]:
+                    raise AssertionError(f"at {width} px the row reads {row}")
+            if found["crossed"]:
+                raise AssertionError(f"at {width} px two column headings are drawn over each other")
+            said.append(str(width))
+        finally:
+            await ctx.close()
+    return f"both names whole, each fact once, at {', '.join(said)} px"
+
+
 @check
 async def check_scheduleboard(browser) -> str:
     """A scheduled agent's board in its schedule's drawer (C7), folded until opened (Naveen, 2026-10-16: optional),
