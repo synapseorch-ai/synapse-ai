@@ -323,7 +323,8 @@ def _render(body: bytes, content_type: str | None, url: str, header_robots: str 
     from core.knowledge.parse.html import html_to_markdown
 
     text = decode_html(body, content_type)
-    return page_links(text, url, header_robots=header_robots), html_to_markdown(text, url=url)
+    return (page_links(text, url, header_robots=header_robots),
+            html_to_markdown(text, url=url, xml="xhtml" in (content_type or "").lower()))
 
 
 # ── state (engine `collections`, one row per source) ──────────────────────────

@@ -11,8 +11,12 @@ What is kept is what a reader of the page reads:
 * **Hidden from a reader, so left out and counted** (`hidden_removed`):
   elements with `hidden`, `aria-hidden="true"`, or an inline style of
   `display:none`, `visibility:hidden`, `font-size:0` or `opacity:0` — where a
-  prompt hides in a page (EchoLeak's class of attack). HTML comments go too,
-  counted apart.
+  prompt hides in a page (EchoLeak's class of attack). The style is read as a
+  browser reads it (`inline_css.py`, F1788). `visibility` and `font-size` pass
+  down to each element, so a part inside that shows itself again is read and
+  the words beside it are not: email builders set `font-size:0` on a cell and a
+  size on its text. HTML comments go too, counted apart, and so does
+  `<![CDATA[…]]>`, a comment to a browser unless the page is XML.
 * **Hiding on the page itself is not hidden text** (F1776): a site may serve
   its `<html>` or `<body>` hidden until its script runs. That hides all of the
   page or none of it, so it is read as shown — except where no script runs (an
@@ -35,6 +39,7 @@ from typing import Any
 from urllib.parse import urljoin
 
 from core.knowledge.parse.formats import ReadContext
+from core.knowledge.parse.inline_css import MEDIUM_PX, MIN_PX, InlineStyle, font_tag_size, read_style
 from core.knowledge.parsed import ParsedDocument, ParserInfo, ParseWarning
 
 PARSER = ParserInfo(name="html", version="2")
@@ -45,17 +50,6 @@ _CHROME = ("nav", "aside", "header", "footer")
 _CHROME_WORDS = frozenset({"cookie", "cookies", "consent", "banner", "share", "sharing", "social", "related",
                            "newsletter", "subscribe", "advert", "advertisement", "ads", "promo", "breadcrumb",
                            "breadcrumbs", "sidebar", "comments", "popup", "modal", "skip", "toc"})
-_HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?:px|pt|em|rem|%)?\s*(?:;|$)"
-                           r"|opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)", re.IGNORECASE)
-#: Hiding that CSS passes down to each element, so one inside can show itself again: by property, the style that hides
-#: and the inline style that undoes it. Nothing inside undoes `display:none`, `opacity:0` or `hidden`.
-_SHOWN_AGAIN = {
-    "visibility": (re.compile(r"(?<![\w-])visibility\s*:\s*hidden", re.IGNORECASE),
-                   re.compile(r"(?<![\w-])(?:visibility\s*:(?!\s*(?:hidden|collapse|inherit|unset)\b)"
-                              r"|all\s*:(?!\s*(?:inherit|unset)\b))", re.IGNORECASE)),
-    "font-size": (re.compile(r"(?<![\w-])font-size\s*:\s*0(?:\.0+)?(?![\d.])", re.IGNORECASE),
-                  re.compile(r"(?<![\w-])(?:font|font-size|all)\s*:(?!\s*(?:inherit|unset)\b)", re.IGNORECASE)),
-}
 _SPACE = re.compile(r"[ \t\r\f\v]+")
 _BLOCK = frozenset({"p", "div", "section", "article", "main", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li",
                     "table", "pre", "blockquote", "dl", "dt", "dd", "figure", "figcaption", "hr", "br", "tr", "td",
@@ -78,14 +72,16 @@ class HtmlExtract:
     links: list[str] = field(default_factory=list)  # absolute (when `url` is given), in order, deduplicated
 
 
-def html_to_markdown(html: str | bytes, *, url: str | None = None, scripts: bool = True) -> HtmlExtract:
+def html_to_markdown(html: str | bytes, *, url: str | None = None, scripts: bool = True,
+                     xml: bool = False) -> HtmlExtract:
     """`scripts`: whether what shows this HTML to a reader runs its scripts, as a browser does. A mail client never does
-    and a book reader rarely, so there a hidden `<html>` or `<body>` stays hidden for good."""
+    and a book reader rarely, so there a hidden `<html>` or `<body>` stays hidden for good. `xml`: whether it is shown
+    as XHTML, where a `<![CDATA[…]]>` is text and not a comment."""
     from bs4 import BeautifulSoup, Comment
-    from bs4.element import Declaration, Doctype, ProcessingInstruction
+    from bs4.element import CData, Declaration, Doctype, ProcessingInstruction
 
     soup = BeautifulSoup(html, "html.parser")
-    comments = soup.find_all(string=lambda s: isinstance(s, Comment))
+    comments = soup.find_all(string=lambda s: isinstance(s, Comment if xml else (Comment, CData)))
     for c in comments:
         c.extract()
     for markup in soup.find_all(string=lambda s: isinstance(s, (Doctype, Declaration, ProcessingInstruction))):
@@ -103,12 +99,13 @@ def html_to_markdown(html: str | bytes, *, url: str | None = None, scripts: bool
         if tag.get_text(strip=True):
             hidden += 1
         tag.decompose()
-    # Last, so a part that is itself hidden is gone before the page is asked whether it shows a part of itself.
+    # After those, so a part that is itself hidden is gone before the page is asked whether it shows a part of itself.
     for tag in page:
-        if not tag.decomposed and _is_unseen(tag) and (not scripts or _shows_a_part(tag, page)):
+        if not tag.decomposed and _hides_the_page(tag) and (not scripts or _shows_a_part(tag, page)):
             if tag.get_text(strip=True):
                 hidden += 1
             tag.decompose()
+    hidden += _drop_unseen_text(soup, [tag for tag in page if not tag.decomposed])
     root = _content_root(soup)
     for tag in list(root.find_all(_CHROME)):
         if tag.decomposed or (tag.name == "header" and tag.find(["h1", "h2", "h3"]) is not None):
@@ -157,7 +154,8 @@ def read_html(data: bytes, ctx: ReadContext) -> ParsedDocument:
     from core.knowledge.parse import decode
 
     raw, warnings = decode(data)
-    return markdown_document(html_to_markdown(raw, url=ctx.source.url), ctx.source, PARSER, warnings)
+    extract = html_to_markdown(raw, url=ctx.source.url, xml=ctx.path.lower().endswith(".xhtml"))
+    return markdown_document(extract, ctx.source, PARSER, warnings)
 
 
 def markdown_document(extract: HtmlExtract, source: Any, parser: ParserInfo, warnings: list[ParseWarning], *,
@@ -193,15 +191,24 @@ def markdown_document(extract: HtmlExtract, source: Any, parser: ParserInfo, war
 
 # ── what to drop ───────────────────────────────────────────────────────────────
 
+def _style(tag) -> InlineStyle:
+    return read_style(str(tag.get("style") or ""))
+
+
 def _is_hidden(tag) -> bool:
+    """Hidden with all inside it. `aria-hidden` alone hides only from a screen reader."""
     if getattr(tag, "attrs", None) is None:
         return False
     return str(tag.get("aria-hidden", "")).lower() == "true" or _is_unseen(tag)
 
 
 def _is_unseen(tag) -> bool:
-    """Hidden from the eye. `aria-hidden` alone hides only from a screen reader."""
-    return tag.has_attr("hidden") or bool(_HIDDEN_STYLE.search(str(tag.get("style") or "")))
+    """Hidden from the eye, and nothing inside can undo it."""
+    return tag.has_attr("hidden") or (tag.has_attr("style") and _style(tag).unseen())
+
+
+def _hides_the_page(tag) -> bool:
+    return _is_unseen(tag) or not _style(tag).visible(True) or _style(tag).size() < MIN_PX
 
 
 def _page_itself(soup) -> list:
@@ -212,15 +219,57 @@ def _page_itself(soup) -> list:
 
 
 def _shows_a_part(tag, page: list) -> bool:
-    """Whether words inside `tag`, a hidden `<html>` or `<body>`, show themselves again while the rest stays hidden."""
-    def undone(part, prop: str, style: re.Pattern) -> bool:
-        return (style.search(str(part.get("style") or "")) is not None
-                or (prop == "font-size" and part.name == "font" and part.has_attr("size")))
+    """Whether words inside `tag`, a hidden `<html>` or `<body>`, may show themselves while the rest stays hidden."""
+    style = _style(tag)
+    hiding = [prop for prop, hides in (("visibility", not style.visible(True)), ("font-size", style.size() < MIN_PX))
+              if hides]
 
-    hiding = str(tag.get("style") or "")
-    return any(undone(part, prop, undoes) and bool(part.get_text(strip=True))
-               for prop, (hides, undoes) in _SHOWN_AGAIN.items() if hides.search(hiding)
-               for part in tag.find_all(True) if not any(part is p for p in page))
+    def may_show(part) -> bool:
+        return (any(_style(part).may_show(prop) for prop in hiding)
+                or ("font-size" in hiding and part.name == "font" and part.has_attr("size")))
+
+    return bool(hiding) and any(may_show(part) and bool(part.get_text(strip=True)) for part in tag.find_all(True)
+                                if not any(part is p for p in page))
+
+
+def _drop_unseen_text(soup, page: list) -> int:
+    """Drop the words whose `visibility` or text size hides them, and count the elements that hide some. What `page`,
+    the document's own `<html>` and `<body>`, says of itself is not hiding here: it was judged before."""
+    from bs4 import Tag
+
+    shown = {id(soup): (True, MEDIUM_PX)}  # each element's visibility and text size
+    root = MEDIUM_PX
+    hiders, unseen, holds_seen = {}, [], set()
+    for node in soup.descendants:
+        visible, size = shown[id(node.parent)]
+        seen = visible and size >= MIN_PX
+        if not isinstance(node, Tag):
+            if not seen:
+                unseen.append(node)
+            elif node.strip():
+                for p in node.parents:
+                    if id(p) in holds_seen:
+                        break
+                    holds_seen.add(id(p))
+            continue
+        style = _style(node) if node.has_attr("style") else InlineStyle()
+        hint = font_tag_size(str(node.get("size", ""))) if node.name == "font" else None
+        visible = style.visible(visible)
+        size = hint if hint and "font-size" not in style.declared else style.size(size, root)
+        if any(node is p for p in page):
+            visible, size = True, size if size >= MIN_PX else MEDIUM_PX
+            root = size if node.name == "html" else root
+        shown[id(node)] = visible, size
+        if not (visible and size >= MIN_PX):
+            hiders[id(node)] = node if seen else hiders[id(node.parent)]
+    hidden = {id(hiders[id(text.parent)]) for text in unseen if text.strip()}
+    for text in unseen:
+        if text.strip():  # a gap is kept: it parts the seen words on each side
+            text.replace_with(" " if re.search(r"\s", text) else "")
+    for tag in soup.find_all(lambda t: id(t) in hiders and id(t) not in holds_seen and t.name not in ("br", "hr")):
+        if not tag.decomposed:
+            tag.decompose()  # with its links
+    return len(hidden)
 
 
 def _is_page_title(tag) -> bool:

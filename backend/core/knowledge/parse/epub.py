@@ -43,11 +43,11 @@ def read_epub(data: bytes, ctx: ReadContext) -> ParsedDocument:
         href, media = manifest.get(attr(ref, "idref"), ("", ""))
         path = posixpath.normpath(posixpath.join(folder, href.split("#")[0])) if href else ""
         if media in _CONTENT_TYPES and z.has(path):
-            chapters.append(path)
+            chapters.append((path, media != "text/html"))
 
     parts, hidden, comments = [], 0, 0
-    for path in chapters:
-        extract = html_to_markdown(z.read(path), scripts=False)  # few book readers run a script
+    for path, xml in chapters:
+        extract = html_to_markdown(z.read(path), scripts=False, xml=xml)  # few book readers run a script
         hidden += extract.hidden_removed
         comments += extract.comments_removed
         if extract.markdown.strip():
