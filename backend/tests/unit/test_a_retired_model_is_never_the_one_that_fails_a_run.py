@@ -161,6 +161,57 @@ class TestTheCall:
         assert dispatch.called == ["gpt-4.1-mini"]
 
 
+class TestAModelTheHostWithdrew:
+    """The platform's gateway says a model it took out of its own catalogue "is no longer available on" it (F1767). That
+    is the host's answer, not a provider's retirement: a person picks the replacement, so no stand-in answers and the
+    model is not marked. The gateway's other words for a model that is gone work as before."""
+
+    PLATFORM = "synapse.claude-haiku-5-5"
+
+    def _refused(self, monkeypatch, called, sentence):
+        from core.model_failures import GATEWAY_REFUSED
+        from core.providers import registry
+
+        async def chat(call, spec):
+            called.append(call.model)
+            if call.model == self.PLATFORM:
+                raise LLMError(f"{GATEWAY_REFUSED}{sentence}", provider="gateway", status=404, code="provider_refused")
+            return (f"answered by {call.model}", 12, 3, 0, 0, "stop", None, "")
+
+        monkeypatch.setattr(registry, "branch_for", lambda mode, model: types.SimpleNamespace(
+            id="model_gateway", mode="cloud", chat=chat, error="Model gateway"))
+
+    @pytest.fixture
+    def stands_in(self, monkeypatch):
+        """A stand-in is always there to take, so only the refusal's words decide."""
+        from core.native_builder import models_menu
+
+        async def stand_in(model, *, has_tools):
+            return "synapse.claude-haiku-4-5"
+
+        monkeypatch.setattr(models_menu, "stand_in", stand_in)
+
+    async def test_no_stand_in_answers_and_its_sentence_is_kept(self, dispatch, stands_in, monkeypatch):
+        from core.model_failures import failure_sentence
+
+        sentence = "Claude Haiku 5.5 is no longer available on Synapse. Pick another model for this agent."
+        self._refused(monkeypatch, dispatch.called, sentence)
+        with pytest.raises(LLMError) as failed:
+            await dispatch.llm.generate_response_ex("hi", "sys", "cloud", self.PLATFORM, {})
+        assert dispatch.called == [self.PLATFORM], "a person picks the replacement"
+        assert failure_sentence(failed.value) == sentence
+        assert await A.unavailable() == {}
+
+    async def test_the_gateways_other_words_for_a_gone_model_still_stand_in(self, dispatch, stands_in, monkeypatch):
+        self._refused(monkeypatch, dispatch.called, f"model '{self.PLATFORM}' does not exist or is not enabled.")
+        await dispatch.llm.generate_response_ex("hi", "sys", "cloud", self.PLATFORM, {})
+        assert dispatch.called == [self.PLATFORM, "synapse.claude-haiku-4-5"]
+
+    def test_a_providers_own_no_longer_available_is_still_a_gone_model(self):
+        said = "HTTP 404: the model nova-nine is no longer available on this account."
+        assert A.model_gone(LLMError(said, provider="openai", status=404))
+
+
 async def test_the_run_says_it_and_the_agent_keeps_its_model(listed, dispatch, monkeypatch):
     """An LLM step on the retired model: it answers from the stand-in, and its run says so in both names."""
     from _fakes import seed as S
