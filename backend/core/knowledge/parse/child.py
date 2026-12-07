@@ -4,6 +4,7 @@
 this module with an allowlisted environment. It answers with exactly one of:
 
 * `result.json` — the `ParsedDocument`;
+* `page.json` — a crawl's web page, for a job that names one (`page.py`);
 * `error.json` — a refusal (`unsupported` or `refused`, with status and reason);
 * nothing, because it was killed or crashed — then `partial.json`, the last
   checkpoint a paged reader saved, is what was read before the cut.
@@ -38,6 +39,11 @@ def main(workdir: str) -> int:
     if job.get("docling_artifacts"):  # the parent found Docling's models; read them from the same place
         os.environ["DOCLING_ARTIFACTS_PATH"] = job["docling_artifacts"]
     data = (root / "input.bin").read_bytes()
+    if "page" in job:
+        from core.knowledge.parse import page
+
+        _write(root / "page.json", page.dump(*page.read(data, **job["page"])))
+        return 0
     pages_dir = root / "pages"
     last = [0.0]
     told = [0.0]

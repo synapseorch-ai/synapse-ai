@@ -1608,7 +1608,7 @@ class TestAPageThatWillNotBeRead:
         await add(on, kb["id"], f"{site}/docs/")
         await drain(jobs)
         rows = await docs(kb["id"])
-        assert sorted(p.rsplit("/", 1)[-1] for p in rows) == ["a.md", "docs.md"], "a link a crawl found is only counted"
+        assert sorted(p.rsplit("/", 1)[-1] for p in rows) == ["a.md", "index.md"], "a link a crawl found is only counted"
         [state] = await crawls(on, kb["id"])
         assert state["status"] == "done" and state["counts"]["failed"] == 1 and state["counts"]["written"] == 2
         assert state["last_error"].startswith(f"{site}/docs/{page}: {said}"), state["last_error"]

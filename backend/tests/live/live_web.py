@@ -290,8 +290,14 @@ async def _knowledge(fetcher, site: dict) -> Row:
         if len(got.body) > HTML_MAX_BYTES:
             row.outcome = "too_large"
             return row
-        links, extract = await asyncio.to_thread(_render, got.body, got.headers.get("content-type"),
-                                                 normalize_url(str(got.url)), got.headers.get("x-robots-tag"))
+        from core.knowledge.parse.limits import ParserFailed
+
+        try:
+            links, extract = await _render(got.body, got.headers.get("content-type"), normalize_url(str(got.url)),
+                                           got.headers.get("x-robots-tag"))
+        except ParserFailed as exc:
+            row.outcome, row.reason = "error", str(exc)
+            return row
         if links.noindex:
             row.outcome, row.reason = "excluded", "noindex"
             return row

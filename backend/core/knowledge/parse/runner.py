@@ -3,7 +3,8 @@
 A PDF, an Office file or an email is untrusted input to a parser written in C
 or in Python: a malformed file can loop, or expand until the machine swaps.
 So every format except a small text file parses in a fresh subprocess
-(`child.py`), one per document:
+(`child.py`), one per document, and so does every page a crawl fetches
+(`read_page`, F1801):
 
 * **Timeout** (`limits.parse_timeout_s`): the child is killed.
 * **Memory** (`limits.parse_memory_mb`): its resident set, children included
@@ -39,16 +40,23 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from core.knowledge.parse import UnsupportedFormat
+from core.knowledge.parse import UnsupportedFormat, limits
 from core.knowledge.parse.limits import ParseRefused, ParserFailed
 from core.knowledge.parsed import ParsedDocument, ParseWarning
 from core.process_env import WINDOWS_START
+
+if TYPE_CHECKING:  # pragma: no cover
+    from core.knowledge.fetch import PageLinks
+    from core.knowledge.parse.html import HtmlExtract
 
 POLL_S = 0.2
 #: How often the child's page count is read.
 PROGRESS_POLL_S = 1.0
 BACKEND_ROOT = Path(__file__).resolve().parents[3]
+#: What starts the parsing process; its directory is the last argument.
+CHILD = [sys.executable, "-m", "core.knowledge.parse.child"]
 
 #: Environment variables the parsing process keeps; everything else is dropped.
 ENV_ALLOW = frozenset({
@@ -83,25 +91,59 @@ class ChildOutcome:
 @asynccontextmanager
 async def run_parse(data: bytes, job: dict, *, timeout_s: float, memory_mb: int,
                     command: list[str] | None = None) -> AsyncIterator[ChildOutcome]:
-    """Parse `data` in a subprocess. `job` is `child.py`'s `job.json`; `command` replaces
-    `python -m core.knowledge.parse.child` (tests run a misbehaving child through it).
+    """Parse `data` in a subprocess. `job` is `child.py`'s `job.json`; `command` replaces `CHILD` (tests run a
+    misbehaving child through it).
 
     Yields the outcome while its directory exists. Raises `UnsupportedFormat`,
     a `ParseRefused` the reader raised, or `ParserFailed` (timeout, memory, a
     crash) when nothing was read.
     """
+    async with _job_dir(data, job) as workdir:
+        yield await _run(workdir, timeout_s=timeout_s, memory_mb=memory_mb, command=command or CHILD)
+
+
+async def read_page(body: bytes, *, content_type: str | None, url: str,
+                    header_robots: str | None) -> tuple[PageLinks, HtmlExtract]:
+    """A crawled page's links and content (`page.read`), read in a subprocess. Raises `ParserFailed` (timeout, memory,
+    a crash): a page is read whole or not at all."""
+    timeout_s, memory_mb = limits.page_timeout_s(), limits.parse_memory_mb()
+    job = {"page": {"content_type": content_type, "url": url, "header_robots": header_robots}}
+    async with _job_dir(body, job) as workdir:
+        ended = await _child(workdir, timeout_s=timeout_s, memory_mb=memory_mb, command=CHILD)
+        answer = workdir / "page.json"
+        if ended.killed is None and answer.exists():
+            from core.knowledge.parse import page
+
+            return page.load(answer.read_text("utf-8"))
+        cause = ended.killed or "parser_crashed"
+        raise ParserFailed(_cause_message(cause, timeout_s=timeout_s, memory_mb=memory_mb, workdir=workdir,
+                                          returncode=ended.returncode), reason=cause)
+
+
+@asynccontextmanager
+async def _job_dir(data: bytes, job: dict) -> AsyncIterator[Path]:
+    """The child's directory, with its input and its job; gone when the caller is done."""
     workdir = Path(tempfile.mkdtemp(prefix="synapse_parse_"))
     try:
         (workdir / "input.bin").write_bytes(data)
         (workdir / "job.json").write_text(json.dumps(job), "utf-8")
-        outcome = await _run(workdir, timeout_s=timeout_s, memory_mb=memory_mb,
-                             command=command or [sys.executable, "-m", "core.knowledge.parse.child"])
-        yield outcome
+        yield workdir
     finally:
         await asyncio.to_thread(shutil.rmtree, workdir, True)
 
 
-async def _run(workdir: Path, *, timeout_s: float, memory_mb: int, command: list[str]) -> ChildOutcome:
+@dataclass
+class _Ended:
+    """How the child ended: `killed` is the limit it passed, if it was stopped for one."""
+
+    killed: str | None
+    returncode: int | None
+    peak_mb: float
+    duration_ms: int
+
+
+async def _child(workdir: Path, *, timeout_s: float, memory_mb: int, command: list[str]) -> _Ended:
+    """Start the child on `workdir` and wait for it, killing it past either limit."""
     import psutil
 
     clock = time.monotonic()
@@ -136,8 +178,13 @@ async def _run(workdir: Path, *, timeout_s: float, memory_mb: int, command: list
     except BaseException:
         await _kill_tree(proc, ps)  # cancelled from outside: never leave a parser running
         raise
-    duration_ms = int((time.monotonic() - clock) * 1000)
-    peak_mb = round(peak / 2**20, 1)
+    return _Ended(killed=killed, returncode=proc.returncode, peak_mb=round(peak / 2**20, 1),
+                  duration_ms=int((time.monotonic() - clock) * 1000))
+
+
+async def _run(workdir: Path, *, timeout_s: float, memory_mb: int, command: list[str]) -> ChildOutcome:
+    ended = await _child(workdir, timeout_s=timeout_s, memory_mb=memory_mb, command=command)
+    killed, peak_mb, duration_ms = ended.killed, ended.peak_mb, ended.duration_ms
 
     error = workdir / "error.json"
     if killed is None and error.exists():
@@ -155,7 +202,7 @@ async def _run(workdir: Path, *, timeout_s: float, memory_mb: int, command: list
 
     cause = killed or "parser_crashed"
     message = _cause_message(cause, timeout_s=timeout_s, memory_mb=memory_mb, workdir=workdir,
-                             returncode=proc.returncode)
+                             returncode=ended.returncode)
     partial = workdir / "partial.json"
     if partial.exists():
         parsed = ParsedDocument.model_validate_json(partial.read_text("utf-8"))
