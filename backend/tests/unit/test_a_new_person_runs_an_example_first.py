@@ -111,6 +111,6 @@ def test_home_puts_the_examples_under_the_box_and_the_developer_buttons_after_ge
     src = DASHBOARD.read_text("utf-8")
     body = src[src.index("return (\n        <AppScreen"):]
     assert body.index("<AskLine") < body.index("<TryExamples") < body.index("<GettingStarted")
-    assert len(re.findall(r"\{connectCard\}", body)) == 2, "one place until a run has finished, one after"
+    assert body.count("&& connectCard}") == 2, "one place until a run has finished, one after"
     assert body.index("{firstMinute && connectCard}") > body.index("<GettingStarted")
     assert re.search(r"useTourHold\([^)]*ran[^)]*,", src), "Home's tour waits for a finished run"

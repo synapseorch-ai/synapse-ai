@@ -12297,8 +12297,10 @@ async def check_firstminute(browser) -> str:
     A fresh phone browser on a workspace where nothing has run: no tour opens, and the box and every example are on
     the first screen, with the developer buttons below Getting started. One press makes the Office helper, starts a
     run and shows its result in place with what it cost; a second example runs the same workflow, never another copy.
-    The result stays up with no tour over it. The next visit has no examples, and then Home's tour opens.
-    With no model the examples cannot be pressed, and say to connect one."""
+    The result stays up with no tour over it, and an example left with Back before its run starts stays left. The next
+    visit has no examples, and then Home's tour opens.
+    With no model the examples cannot be pressed, and say to connect one; one pressed before that is known waits, then
+    says so, and runs nothing."""
     runs: dict[str, dict] = {}
     made: list[dict] = []
     started: list[str] = []
@@ -12310,7 +12312,11 @@ async def check_firstminute(browser) -> str:
             return await route.fulfill(status=200, content_type="application/json", body=json.dumps(made[-1]))
         await route.fulfill(status=200, content_type="application/json", body=json.dumps(made))
 
+    slow = asyncio.Event()
+
     async def start(route):
+        if slow.is_set():
+            await asyncio.sleep(2)
         rid = f"run_example_{len(started)}"
         started.append(json.loads(route.request.post_data or "{}").get("message", ""))
         runs[rid] = {**done, "run_id": rid, "orchestration_id": "example_office_helper", "total_cost_usd": 0.0123,
@@ -12332,14 +12338,14 @@ async def check_firstminute(browser) -> str:
         await route.fulfill(status=200 if made else 404, content_type="application/json",
                             body=json.dumps(made[0] if made else {"detail": "Workflow not found"}))
 
-    async def opened(ready: bool, fresh: bool):
+    async def opened(ready: bool, fresh: bool, models=None):
         ctx = await (browser.fresh_context if fresh else browser.new_context)(viewport={"width": 390, "height": 844})
         await ctx.route(re.compile(r".*/api/orchestrations(\?.*)?$"), workflows)
         await ctx.route(re.compile(r".*/api/orchestrations/runs(\?.*)?$"), run_list)
         await ctx.route(re.compile(r".*/api/orchestrations/runs/run_example_\d+(\?.*)?$"), one_run)
         await ctx.route("**/api/orchestrations/example_office_helper", helper)
         await ctx.route("**/api/orchestrations/example_office_helper/run", start)
-        await ctx.route("**/api/onboarding/models", _answer(
+        await ctx.route("**/api/onboarding/models", models or _answer(
             {"model": "smoke-model", "ready": ready, "problem": None if ready else _FIRSTRUN_PROBLEM, "closed": True}))
         page = await ctx.new_page()
         await page.goto(f"{APP}/dashboard", wait_until="domcontentloaded")
@@ -12377,6 +12383,13 @@ async def check_firstminute(browser) -> str:
         await asyncio.sleep(SETTLE + 3)
         if await popover.is_visible():
             bad.append("the tour opened over the result")
+        await page.get_by_role("button", name="Try another").click()
+        slow.set()
+        await rows.nth(2).click()
+        await page.get_by_test_id("example-run").get_by_role("button", name="Back").click()
+        await asyncio.sleep(4)
+        if len(started) != 3 or not await rows.first.is_visible():
+            bad.append("an example left with Back came up again when its run started")
         await page.reload(wait_until="domcontentloaded")
         try:
             await popover.wait_for(state="visible", timeout=30_000)
@@ -12400,6 +12413,25 @@ async def check_firstminute(browser) -> str:
         await box.get_by_role("button", name="Connect a model").click()
         await page.get_by_test_id("model-setup").wait_for(timeout=10_000)
     finally:
+        await ctx.close()
+
+    late = asyncio.Event()
+
+    async def not_yet(route):
+        await late.wait()
+        await route.fulfill(status=200, content_type="application/json", body=json.dumps(
+            {"model": "smoke-model", "ready": False, "problem": _FIRSTRUN_PROBLEM, "closed": True}))
+
+    ctx, page = await opened(ready=False, fresh=False, models=not_yet)
+    try:
+        await page.get_by_test_id("example").first.click(timeout=15_000)
+        await asyncio.sleep(1)
+        late.set()
+        await page.get_by_test_id("example-run").get_by_text("Connect a model first").wait_for(timeout=15_000)
+        if started or made:
+            bad.append("an example pressed before the model check answered ran with no model")
+    finally:
+        late.set()
         await ctx.close()
     if bad:
         raise AssertionError("; ".join(bad))
@@ -16240,7 +16272,7 @@ async def check_firstrun(browser) -> str:
             bad.append(f"Done saved {state['posts'][-1:]}")
 
         # Opened again by Home's step; Escape closes it.
-        await page.get_by_role("button", name="Connect a model").click()
+        await page.get_by_label("Getting started").get_by_role("button", name="Connect a model").click()
         await dialog.wait_for(timeout=5_000)
         await page.keyboard.press("Escape")
         await dialog.wait_for(state="hidden", timeout=5_000)

@@ -39,7 +39,11 @@ import {
     type WaitingBrief,
 } from '@/components/run';
 import { workflowNameOf, type RunSummary } from '@/components/runs/summary';
-import { pickStarters, SELF_HOSTED_STARTERS, StarterPrompts, WORK_IN, type Persona } from '@/components/starters';
+import { useTourHold } from '@/components/help';
+import {
+    hasFinishedRun, pickStarters, SELF_HOSTED_STARTERS, StarterPrompts, TryExamples, useFirstSaid, WORK_IN, type Persona,
+} from '@/components/starters';
+import { OSS_EXAMPLES_HOST, OSS_EXAMPLES_HOST_UNCHECKED } from '@/lib/examplesHost';
 import { assistantChatHref } from '@/components/tabs';
 import { DELETED_WORKFLOW } from '@/components/run/model';
 import { Button, LinkButton, Mark, StatStrip, TextLink, usePersisted } from '@/components/ui';
@@ -91,6 +95,7 @@ export function Dashboard({ docsMcp = false }: { docsMcp?: boolean }) {
     // Self-hosted's rows: those its builder can connect (cloud-only ones left out).
     const starters = useMemo(() => pickStarters({ persona: workIn }, 2, SELF_HOSTED_STARTERS), [workIn]);
     const modelSetup = useModelSetup();
+    const [examplesHidden, setExamplesHidden] = usePersisted<'0' | '1'>('synapseHomeExamplesHidden', (raw) => (raw === '1' ? '1' : '0'), '0');
     // "Don't show again" on the first-workflow path: this browser's, as OSS has one person.
     const [startHidden, setStartHidden] = usePersisted<'0' | '1'>('synapseHomeStartHidden', (raw) => (raw === '1' ? '1' : '0'), '0');
     const [settings, setSettings] = useState<Record<string, unknown> | null>(null);
@@ -301,6 +306,17 @@ export function Dashboard({ docsMcp = false }: { docsMcp?: boolean }) {
     const startFolded = Boolean(steps.find(st => st.id === 'run')?.done);
     const target = newest ?? null;
 
+    // Until a run has finished here (F1800), the examples lead, the developer buttons wait below, and Home's tour
+    // waits for the next visit. Said once per visit (`useFirstSaid`); while the runs are unread it is not known, and
+    // the tour waits then too.
+    const ran = useFirstSaid(hasFinishedRun(runsLoaded ? runs : null, RUNS_READ));
+    useTourHold(ran !== true, 'first run');
+    const firstMinute = ran === false;
+    const showExamples = firstMinute && loaded && examplesHidden !== '1';
+    const connectCard = connectHost && keyUsed === false && connectHidden !== '1' && (
+        <ConnectCard host={connectHost} settingsHref="/settings/mcp_server" onDismiss={() => setConnectHidden('1')} />
+    );
+
     const live = rows.filter(r => r.status === 'running' || r.status === 'paused');
     const recent = [...rows]
         .sort((a, b) => String(b.startedAt ?? '').localeCompare(String(a.startedAt ?? '')))
@@ -337,7 +353,7 @@ export function Dashboard({ docsMcp = false }: { docsMcp?: boolean }) {
             width="wide"
             eyebrow={<span suppressHydrationWarning>{today(clock) ?? blank}</span>}
             title={<span suppressHydrationWarning>{greeting(clock, name) ?? blank}</span>}
-            description={runsLoaded ? statusLine({ waiting: waitingCount, runs: stats.runs, failed: stats.failed, starting: showStart }) : blank}
+            description={runsLoaded ? statusLine({ waiting: waitingCount, runs: stats.runs, failed: stats.failed, starting: showStart, examples: showExamples }) : blank}
             actions={
                 <>
                     <LinkButton href="/">
@@ -353,14 +369,30 @@ export function Dashboard({ docsMcp = false }: { docsMcp?: boolean }) {
                 {/* Synapse AI's ask line (ASSIST1): above Needs you, which stays first in what Home shows. */}
                 {loaded && runsLoaded && (
                     <div data-tour="home-ask">
-                        <AskLine suggestions={askSuggestions(askFacts)} onAsk={(text) => openBuilder({ ask: text })} />
+                        <AskLine
+                            // None in a first visit: they come with the first workflow, and would push its result down.
+                            suggestions={firstMinute ? [] : askSuggestions(askFacts)}
+                            onAsk={(text) => openBuilder({ ask: text })}
+                            placeholder={firstMinute ? 'Say what you want done' : undefined}
+                        />
                     </div>
                 )}
 
-                {/* F1027, near the top (Naveen: "Can we bring the home page card above"): until a key has called in. */}
-                {connectHost && keyUsed === false && connectHidden !== '1' && (
-                    <ConnectCard host={connectHost} settingsHref="/settings/mcp_server" onDismiss={() => setConnectHidden('1')} />
+                {showExamples && (
+                    <TryExamples
+                        host={modelSetup.ready ? OSS_EXAMPLES_HOST : OSS_EXAMPLES_HOST_UNCHECKED}
+                        note="Made-up data, and nothing is sent. Each is two short calls to your own model."
+                        needs={modelSetup.ready === false ? {
+                            line: 'Connect a model first, then one tap runs these.',
+                            action: <Button size="sm" variant="primary" onClick={modelSetup.open}>Connect a model</Button>,
+                        } : undefined}
+                        onFinished={() => { refreshLive(); refreshCounts(); }}
+                        onHide={() => setExamplesHidden('1')}
+                    />
                 )}
+
+                {/* F1027: near the top once a run has finished here, until a key has called in. */}
+                {(ran || (ran === null && runsUnread)) && connectCard}
 
                 {/* With nothing waiting, a new workspace's path leads; its fourth step says what Needs you is. */}
                 {/* Only once the runs are read (F1611): before that, an empty list is not "nothing is waiting". */}
@@ -417,6 +449,8 @@ export function Dashboard({ docsMcp = false }: { docsMcp?: boolean }) {
                     />
                     </div>
                 )}
+
+                {firstMinute && connectCard}
 
                 {/* F1030: a new workspace (while Getting started shows), once the docs' MCP answers, until put away. */}
                 {docsMcp && showStart && learnHidden !== '1' && (
