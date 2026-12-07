@@ -36,6 +36,8 @@ _MATH = re.compile(r"\s*(?:(?P<num>(?:\d+\.\d+|\.\d+|\d+)(?:e[+-]?\d+)?)(?P<unit
                    r"|(?P<fn>[a-z-]*)\(|(?P<op>[-+*/,)]))", re.ASCII)
 #: The longest value whose arithmetic is worked out; a longer one is not certain.
 _MATH_MAX = 300
+#: How much one attribute's variables may come to, in characters: each use of one is its whole value again.
+_FILLED_MAX = 200_000
 
 _READ = ("display", "opacity", "content-visibility", "visibility", "font-size")
 _NO_BOX = frozenset({"none", "table-column", "table-column-group"})  # a column's own text is never drawn
@@ -71,6 +73,7 @@ class InlineStyle:
     wins: dict[str, tuple[str, bool]] = field(default_factory=dict)
     #: Whether it was all read for certain.
     certain: bool = True
+    filled: int = 0
 
     def unseen(self) -> bool:
         """Whether the element and all inside it are never drawn: nothing inside can undo these."""
@@ -121,7 +124,9 @@ class InlineStyle:
         return read(value)
 
     def _variable(self, found: re.Match) -> str:
-        return self._winner(found[1]) or (found[2] or "").strip()
+        value = self._winner(found[1]) or (found[2] or "").strip()
+        self.filled += len(value)
+        return value if self.filled <= _FILLED_MAX else "?"
 
 
 def read_style(style: str) -> InlineStyle:

@@ -239,8 +239,16 @@ def _shows_a_part(tag, page: list) -> bool:
         return (any(_style(part).may_show(prop) for prop in hiding)
                 or ("font-size" in hiding and part.name == "font" and part.has_attr("size")))
 
-    return bool(hiding) and any(may_show(part) and bool(part.get_text(strip=True)) for part in tag.find_all(True)
-                                if not any(part is p for p in page))
+    if not hiding:
+        return False
+    holds_words: set[int] = set()
+    for text in tag.find_all(string=lambda s: bool(s.strip())):
+        for above in text.parents:
+            if id(above) in holds_words:
+                break
+            holds_words.add(id(above))
+    return any(id(part) in holds_words and may_show(part) for part in tag.find_all(True)
+               if not any(part is p for p in page))
 
 
 def _drop_unseen_text(soup, page: list, scripts: bool) -> int:
@@ -347,9 +355,39 @@ def _lines(text: str) -> str:
     return "\n".join(_SPACE.sub(" ", line).strip() for part in parts if part for line in part.split("\n"))
 
 
+def _has_words(node) -> bool:
+    return next(iter(node.stripped_strings), None) is not None
+
+
+def _inside(node, names: tuple[str, ...], stop: str):
+    """The elements of `names` inside `node`, in order, looking inside no `stop`: what is there is that one's."""
+    inner = [iter(node.children)]
+    while inner:
+        child = next(inner[-1], None)
+        if child is None:
+            inner.pop()
+        elif child.name is not None:
+            if child.name in names:
+                yield child
+            if child.name != stop:
+                inner.append(iter(child.children))
+
+
+#: What saying a term again with each of its definitions, and filling short rows up, may add to a page. Past that each
+#: term is said once and a row stays short: terms by definitions, or rows by columns, can come to far more than the page.
+_SPARE = 500_000
+
+
 class _Markdown:
-    def __init__(self) -> None:
+    def __init__(self, spare: int = _SPARE) -> None:
         self.blocks: list[str] = []
+        self.spare = spare
+
+    def _afford(self, more: int) -> bool:
+        if more > self.spare:
+            return False
+        self.spare -= more
+        return True
 
     def render(self, root) -> str:
         self._children(root)
@@ -408,8 +446,9 @@ class _Markdown:
             if code.strip():
                 self.blocks.append(f"```\n{code}\n```")
         elif name == "blockquote":
-            inner = _Markdown()
+            inner = _Markdown(self.spare)
             inner._children(node)
+            self.spare = inner.spare
             quoted = "\n\n".join(inner.blocks)
             if quoted.strip():
                 self.blocks.append("\n".join("> " + line if line else ">" for line in quoted.split("\n")))
@@ -420,7 +459,7 @@ class _Markdown:
         elif name in ("hr", "br"):
             return
         else:  # p, div, section, article, li, figure, …: their own children decide
-            self._children(node)
+            self._nodes(node.children)  # not by way of `_children`: how deep a page is read is counted in calls
 
     def _list(self, node) -> None:
         """The list's items, and what stands between them (a sub-list, a wrapper, loose words) where it stands (F1796)."""
@@ -431,7 +470,7 @@ class _Markdown:
             if child is not None and child.name != "li":
                 loose.append(child)
                 continue
-            if any(c.get_text(strip=True) for c in loose):
+            if any(_has_words(c) for c in loose):
                 self.blocks.append("\n".join(items))
                 items = []
                 self._nodes(loose)
@@ -459,12 +498,17 @@ class _Markdown:
                     terms.append(text)
             elif name == "dd":
                 value = self._text(part)
+                again = sum(len(term) + 2 for term in terms) if defined else 0
+                if not self._afford(again + (len(value) + 2) * max(len(terms) - 1, 0)):
+                    if not defined:
+                        self.blocks.extend(terms)
+                    terms, defined = [], True
                 if value:
                     self.blocks.extend([f"{term}: {value}" for term in terms] or [value])
                 elif not defined:
                     self.blocks.extend(terms)
                 defined = True
-            elif part.get_text(strip=True):
+            elif _has_words(part):
                 self._nodes([part])
 
     def _table(self, node) -> None:
@@ -474,10 +518,8 @@ class _Markdown:
         between such rows are a table of facts.
         """
         facts: list[list] = []
-        for tr in node.find_all("tr"):
-            if tr.find_parent("table") is not node:
-                continue
-            cells = [c for c in tr.find_all(["th", "td"]) if c.find_parent("tr") is tr]
+        for tr in _inside(node, ("tr",), "table"):
+            cells = list(_inside(tr, ("th", "td"), "tr"))
             if any(c.find("table") is not None for c in cells):
                 self._facts(facts)
                 facts = []
@@ -499,7 +541,8 @@ class _Markdown:
         if not rows:
             return
         width = max(len(r) for r in rows)
-        rows = [r + [""] * (width - len(r)) for r in rows]
+        if self._afford(width * len(rows) - sum(len(r) for r in rows)):
+            rows = [r + [""] * (width - len(r)) for r in rows]
         lines = ["| " + " | ".join(rows[0]) + " |", "|" + "---|" * width]
         lines += ["| " + " | ".join(r) + " |" for r in rows[1:]]
         self.blocks.append("\n".join(lines))

@@ -46,6 +46,14 @@ _MAX_RULES = 12_000
 _MAX_STEPS = 400_000
 _MAX_DEPTH = 12  # blocks inside blocks
 _MAX_PARTS = 30  # elements one selector names
+_MAX_HEAD = 4000  # characters of one rule's selectors
+_MAX_READ = 4 * _MAX_SHEET  # characters of selectors and declarations; a nested block's parent is read again for it
+_MAX_LAYERS = 2000
+_MAX_LAYER_NAME = 1000
+#: A longer value is not worked out: it is read again for each element it is on.
+_MAX_VALUE = 1000
+#: Declarations weighed and elements looked through, in all.
+_MAX_WORK = 1_000_000
 
 _JUDGED = ("display", "opacity", "content-visibility", "visibility", "font-size")
 _WIDE = ("inherit", "unset", "revert", "revert-layer", "initial")
@@ -105,8 +113,10 @@ class _Rule:
 
 _NO_LAYER = 1 << 30
 _STRING = r"\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'"
-_SCAN = re.compile(rf"{_STRING}|\\.|url\(\s*[^\"'\s)][^)]*\)?|[{{}};()\[\]]", re.DOTALL | re.IGNORECASE)
-_COMMENT_OR_STRING = re.compile(rf"{_STRING}|/\*.*?(?:\*/|\Z)", re.DOTALL)
+#: The same, where one left open ends with its line, as a browser ends it. It always matches, so none is tried twice.
+_OPEN_STRING = r"\"(?:[^\"\\\n]|\\.)*+\"?|'(?:[^'\\\n]|\\.)*+'?"
+_SCAN = re.compile(rf"{_OPEN_STRING}|\\.|url\(\s*[^\"'\s)][^)]*\)?|[{{}};()\[\]]", re.DOTALL | re.IGNORECASE)
+_COMMENT_OR_STRING = re.compile(rf"{_OPEN_STRING}|/\*.*?(?:\*/|\Z)", re.DOTALL)
 _ON_SCREEN = frozenset({"", "all", "screen", "only screen", "only all"})
 _IDENT = r"(?>(?:[\w-]|[^\x00-\x7f]|\\[0-9a-fA-F]{1,6}[ \t\r\n\f]?|\\[^0-9a-fA-F\n])+)"  # atomic: never tried twice
 _TOKEN = re.compile(rf"(?P<join>\s*[>+~]\s*|\s+)|\#(?P<id>{_IDENT})|\.(?P<cls>{_IDENT})"
@@ -125,8 +135,10 @@ class _Sheet:
         self.rules: dict[str, list[_Rule]] = {}  # by what an element must have: "#id", ".class", "tag" or "*"
         self.layers: dict[str, int] = {}
         self.count = 0
+        self.characters = 0
 
     def read(self, css: str, applies: str) -> None:
+        css = css.replace("<!--", " ").replace("-->", " ")  # CSS passes over these two between its rules
         self._rules(_COMMENT_OR_STRING.sub(lambda m: " " if m[0].startswith("/*") else m[0], css), applies, "", "", 0)
 
     def _rules(self, css: str, applies: str, layer: str, within: str, depth: int) -> str:
@@ -147,12 +159,14 @@ class _Sheet:
                 continue
             end = _next(css, i + 1, "}")
             stop = end[0] if end else len(css)
-            self._block(re.sub(r"^(?:<!--|-->|\s)+", "", head), css[i + 1:stop], applies, layer, within, depth)
+            self._block(head, css[i + 1:stop], applies, layer, within, depth)
             start = at = stop + 1
         own.append(css[start:])
         return ";".join(own)
 
     def _layer(self, name: str) -> int:
+        if len(name) > _MAX_LAYER_NAME or len(self.layers) > _MAX_LAYERS:
+            raise _TooMuch
         return self.layers.setdefault(name, len(self.layers))
 
     def _block(self, head: str, body: str, applies: str, layer: str, within: str, depth: int) -> None:
@@ -172,14 +186,17 @@ class _Sheet:
             if within:
                 self._add(within, own, applies, layer)
             return
+        if len(head) + max(head.count("&"), 1) * (len(within) + 5 if within else 0) > _MAX_HEAD:
+            return  # before it is written out: each `&` is the whole of the parent
         if within:
             head = head.replace("&", f":is({within})") if "&" in head else f":is({within}) {head}"
-        if len(head) > 4000:
-            return
         # The block's own declarations come first; only a nested rule can follow them.
         self._add(head, self._rules(body, applies, layer, head, depth + 1) if "{" in body else body, applies, layer)
 
     def _add(self, head: str, body: str, applies: str, layer: str) -> None:
+        self.characters += len(head) + len(body)
+        if self.characters > _MAX_READ:
+            raise _TooMuch
         declared, certain = declarations(body)
         declared = [d for prop, value, important in declared for d in _expand(prop, value, important) if d[0] in _USED]
         if not declared:
@@ -217,7 +234,7 @@ def _next(css: str, at: int, wanted: str) -> tuple[int, str] | None:
 
 def _commas(text: str) -> list[str]:
     out, depth, start = [], 0, 0
-    for m in re.finditer(rf"{_STRING}|\\.|[(),\[\]]", text, re.DOTALL):
+    for m in re.finditer(rf"{_OPEN_STRING}|\\.|[(),\[\]]", text, re.DOTALL):
         if m[0] in ("(", "["):
             depth += 1
         elif m[0] in (")", "]"):
@@ -278,7 +295,8 @@ def _selector(text: str, depth: int = 0) -> _Selector | None:
                 inner = [s for s in (_selector(t.strip(), depth + 1) for t in _commas(arg)) if s is not None]
                 if name == "not" and len(inner) < len(_commas(arg)):
                     out.certain = False
-                part.tests.append(("not" if name == "not" else "is", inner))
+                now = [s for s in inner if s.on_screen]
+                part.tests.append(("not", now) if name == "not" else ("is", now or inner))
                 # `:not(:hover)` holds until the reader comes: it is the state the page starts in.
                 out.on_screen &= name == "not" or any(s.on_screen for s in inner)
                 out.certain &= all(s.certain for s in inner)
@@ -322,6 +340,8 @@ class _Matcher:
         self.sheet, self.steps = sheet, 0
         self.known: dict[tuple[int, int, int, str], bool] = {}
         self.places: dict[int, int] = {}  # among its parent's elements
+        self.classes: dict[int, frozenset[str]] = {}
+        self.beside: dict[tuple[int, bool], object] = {}  # the element before it, or after
 
     def rules(self, tag) -> list[_Rule]:
         keys = [tag.name, "*", *(f".{c}" for c in _classes(tag))]
@@ -340,7 +360,7 @@ class _Matcher:
             parent = tag.parent
             return _is_tag(parent) and (self._fits(parent, selector, k - 1) if join == ">"
                                         else self._any(parent, selector, k - 1, "up"))
-        before = tag.find_previous_sibling(True)
+        before = self._beside(tag)
         return before is not None and (self._fits(before, selector, k - 1) if join == "+"
                                        else self._any(before, selector, k - 1, "back"))
 
@@ -356,9 +376,16 @@ class _Matcher:
             if self._fits(tag, selector, k):
                 found = True
                 break
-            tag = tag.parent if way == "up" else tag.find_previous_sibling(True)
+            tag = tag.parent if way == "up" else self._beside(tag)
         self.known.update(dict.fromkeys(passed, found))
         return found
+
+    def _beside(self, tag, after: bool = False):
+        """The next element, found once: a page may put any number of gaps between two."""
+        key = id(tag), after
+        if key not in self.beside:
+            self.beside[key] = tag.find_next_sibling(True) if after else tag.find_previous_sibling(True)
+        return self.beside[key]
 
     def _alone(self, tag, part: _Compound) -> bool:
         self.steps += 1
@@ -369,20 +396,22 @@ class _Matcher:
         if part.ids and any(tag.get("id") != i for i in part.ids):
             return False
         if part.classes:
-            classes = _classes(tag)
-            if any(c not in classes for c in part.classes):
+            if id(tag) not in self.classes:
+                self.classes[id(tag)] = frozenset(_classes(tag))
+            if any(c not in self.classes[id(tag)] for c in part.classes):
                 return False
+        # A long attribute is looked through again by each rule that asks, so its length counts.
+        self.steps += sum(len(tag.get(a[0]) or "") // 100 for a in part.attrs if a[1])
         return all(_has(tag, a) for a in part.attrs) and all(self._test(tag, t, arg) for t, arg in part.tests)
 
     def _test(self, tag, test: str, arg) -> bool:
         if test in ("is", "not"):
-            now = [s for s in arg if s.on_screen] or (arg if test == "is" else [])
-            return any(self._fits(tag, s, len(s.parts) - 1) for s in now) is (test == "is")
+            return any(self._fits(tag, s, len(s.parts) - 1) for s in arg) is (test == "is")
         if test == "root":
             return tag.name == "html" and not _is_tag(tag.parent)
         if test in ("link", "any-link"):
             return tag.name == "a" and tag.has_attr("href")
-        first, last = tag.find_previous_sibling(True) is None, tag.find_next_sibling(True) is None
+        first, last = self._beside(tag) is None, self._beside(tag, after=True) is None
         if test != "nth-child":
             return {"first-child": first, "last-child": last, "only-child": first and last}[test]
         if id(tag) not in self.places:
@@ -442,7 +471,7 @@ def _expand(prop: str, value: str, important: bool) -> list[tuple[str, str, bool
                      ("background-image", "drawn" if drawn else "none")]
     else:
         pairs = [(prop, value)]
-    return [(p, v, important) for p, v in pairs]
+    return [(p, v if len(v) <= _MAX_VALUE else "?", important) for p, v in pairs]
 
 
 def _value(prop: str, value: str):
@@ -617,6 +646,7 @@ class _Judge:
         self.soup, self.page, self.more, self.scripts = soup, page, css.more, scripts
         self.matcher = _Matcher(css.sheet)
         self.twins: dict[int, set[str]] = {}
+        self.work = 0
 
     def run(self) -> int:
         """All is judged first and dropped last, so a page that turns out to be too much is left as it was."""
@@ -634,10 +664,30 @@ class _Judge:
         own = [d for prop, value, important in own for d in _expand(prop, value, important) if d[0] in _USED]
         return sheet, own, [r for r in fits if r.applies != "yes"]
 
+    def _spend(self, work: int) -> None:
+        self.work += work
+        if self.work > _MAX_WORK:
+            raise _TooMuch
+
+    def _look(self, declared: list[tuple[str, str, bool]]) -> dict:
+        self._spend(len(declared))
+        return _look(declared)
+
+    def _letters(self, tag) -> str:
+        self._spend(sum(1 for _ in tag.descendants))
+        return re.sub(r"[\W_]+", "", tag.get_text()).lower()
+
     # ── where scripts run ──
 
     def _shown_later(self, tags: list) -> int:
         gone = []
+        holds_block: set[int] = set()
+        for tag in tags:
+            if tag.name not in _INLINE:
+                for above in tag.parents:
+                    if id(above) in holds_block:
+                        break
+                    holds_block.add(id(above))
         for tag in tags:
             if any(tag is p for p in self.page) or not any(_is_words(c) for c in tag.children):
                 continue
@@ -648,8 +698,8 @@ class _Judge:
             if not declared:
                 continue
             far = VERY_FAR_PX if any(d[0] in _SIDES for d in own) else FAR_PX
-            how = self._unseen_for_good(_look(declared), far)
-            if how and all(self._unseen_for_good(_look(declared + [(p, v, True) for p, v, _ in r.declared]), far)
+            how = self._unseen_for_good(self._look(declared), far)
+            if how and all(self._unseen_for_good(self._look(declared + [(p, v, True) for p, v, _ in r.declared]), far)
                            for r in others) and not self._drawn_beside(tag):
                 gone.append((tag, how))
         count = 0
@@ -657,7 +707,7 @@ class _Judge:
             if tag.decomposed:
                 continue
             count += 1
-            if how == "box" and all(t.name in _INLINE for t in tag.find_all(True)):
+            if how == "box" and id(tag) not in holds_block:
                 tag.decompose()  # nothing inside shows again
                 continue
             _drop_words(tag)
@@ -665,13 +715,19 @@ class _Judge:
 
     def _drawn_beside(self, tag) -> bool:
         """Whether the same letters and digits are drawn near it for the eye alone, as a price or a split heading is."""
-        words, near = _letters(tag), tag.parent
+        words, near = self._letters(tag), tag.parent
         for _ in range(2):
             if not words or not _is_tag(near) or near.name in ("body", "html"):
                 return False
             if id(near) not in self.twins:
-                self.twins[id(near)] = {_letters(t) for t in near.find_all(attrs={"aria-hidden": "true"}, limit=20)
-                                        if self._seen(t)}
+                drawn = []
+                for t in near.descendants:
+                    self._spend(1)
+                    if _is_tag(t) and t.get("aria-hidden") == "true":
+                        drawn.append(t)
+                        if len(drawn) == 20:
+                            break
+                self.twins[id(near)] = {self._letters(t) for t in drawn if self._seen(t)}
             if words in self.twins[id(near)]:
                 return True
             near = near.parent
@@ -679,7 +735,7 @@ class _Judge:
 
     def _seen(self, tag) -> bool:
         sheet, own, _ = self._declared(tag)
-        look = _look(sheet + own)
+        look = self._look(sheet + own)
         return not (tag.has_attr("hidden") or any(_hides(prop, look.get(prop)) for prop in _JUDGED)
                     or self._unseen_for_good(look, FAR_PX) or self._boxed_away(tag, look))
 
@@ -710,11 +766,11 @@ class _Judge:
             sheet, own, others = self._declared(tag)
             maybe = [d for r in others if r.applies == "maybe" for d in r.declared]
             sheet += [(p, v, i) for p, v, i in maybe if p in _JUDGED and not _hides(p, _value(p, v))]
-            look = _look(_hints(tag) + sheet + own)
+            look = self._look(_hints(tag) + sheet + own)
             if sheet:
                 styles.append((tag, _as_style(sheet)))
             if self._boxed_away(tag, look) and not any(
-                    not self._boxed_away(tag, _look(sheet + own + [(p, v, True)])) for p, v, _ in maybe):
+                    not self._boxed_away(tag, self._look(sheet + own + [(p, v, True)])) for p, v, _ in maybe):
                 gone.append(tag)
                 within.add(id(tag))
                 continue
@@ -756,10 +812,6 @@ class _Judge:
         sized = (out_of_flow or shown_as not in ("", "inline", "contents") and not shown_as.startswith("table")
                  or not shown_as and tag.name not in _INLINE and tag.name not in _TABLE)
         return sized and (_cut(look, "x") or _cut(look, "y"))
-
-
-def _letters(tag) -> str:
-    return re.sub(r"[\W_]+", "", tag.get_text()).lower()
 
 
 def _is_words(node) -> bool:

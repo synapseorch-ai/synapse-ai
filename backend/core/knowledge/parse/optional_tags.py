@@ -11,11 +11,18 @@ Three things are left as they were, because a browser may go on hiding what foll
   * a `<table>` in a `<p>`: whether it ends the paragraph depends on the doctype;
   * a row or cell outside any table, which a browser passes over: its end tag closes no other element.
 
+A page whose elements nest deeper than `_LOOK_MAX` where one is looked for is read by the parser's own rules from there
+on: each tag would look through them all again.
+
 For HTML only. XHTML writes every end tag, and a `<div>` in a `<p>` stays there.
 """
 from __future__ import annotations
 
+from itertools import islice
+
 from bs4 import BeautifulSoup
+
+_LOOK_MAX = 200
 
 _HEADINGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 _FORMATTING = frozenset({"a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u"})
@@ -51,17 +58,18 @@ class Page(BeautifulSoup):
 
     def reset(self):
         self._carried = False  # whether a browser carries a formatting element with attributes on from here
+        self._deep = False  # whether it nests too deep to look through
         super().reset()
 
     def handle_starttag(self, name, *args, **kwargs):
         self.endData()  # the words so far are the open element's
-        if not self._carried:
+        if not self._carried and not self._deep:
             self._end_what_it_ends(name)
         return super().handle_starttag(name, *args, **kwargs)
 
     def handle_endtag(self, name, *args, **kwargs):
         if not self._carried and self.open_tag_counter.get(name):
-            for tag in reversed(self.tagStack):
+            for tag in self._open():
                 if tag.name == name:
                     break
                 if tag.name in _FORMATTING and tag.attrs:
@@ -90,29 +98,36 @@ class Page(BeautifulSoup):
                 and not any(self.open_tag_counter.get(f) for f in _FORMATTING):
             self.popTag()
 
+    def _open(self):
+        """The open elements, the nearest first, as far as one is looked for."""
+        if not self._deep:
+            yield from islice(reversed(self.tagStack), _LOOK_MAX)
+            self._deep = len(self.tagStack) > _LOOK_MAX
+
     def _is_open(self, name: str, scope: frozenset[str]) -> bool:
         if not self.open_tag_counter.get(name):
             return False
         if not self.open_tag_counter.get("table"):  # no table: a row or cell is no part of the page to a browser
             part = name in _SECTIONS
-            return next((tag.name == name for tag in reversed(self.tagStack)
-                         if tag.name == name or (tag.name not in _SECTIONS and (part or tag.name in scope))), False)
-        for tag in reversed(self.tagStack):
+            found = next((tag.name == name for tag in self._open()
+                          if tag.name == name or (tag.name not in _SECTIONS and (part or tag.name in scope))), None)
+            return self._deep if found is None else found
+        for tag in self._open():
             if tag.name == name:
                 return True
             if tag.name in scope:
                 return False
-        return False
+        return self._deep
 
     def _end(self, names, scope: frozenset[str], *, outermost: bool = False) -> None:
         """End the nearest open element of `names`, or the outermost, with all inside it, no further out than `scope`."""
         if not any(self.open_tag_counter.get(name) for name in names):
             return
         end = None
-        for i in range(len(self.tagStack) - 1, 0, -1):
-            tag = self.tagStack[i].name
+        for back, tag in enumerate(self._open(), start=1):
+            tag = tag.name
             if tag in names:
-                end = i
+                end = len(self.tagStack) - back
                 if not outermost:
                     break
             elif tag in _FORMATTING or tag in scope:

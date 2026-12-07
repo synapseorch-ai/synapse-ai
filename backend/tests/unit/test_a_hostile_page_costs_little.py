@@ -64,7 +64,7 @@ class TestAHostilePage:
         start = time.perf_counter()
         _read(SLOW[name], scripts)
         took = time.perf_counter() - start
-        assert took < 8, f"{took:.1f}s"  # under two on an idle machine
+        assert took < 8, f"{took:.1f}s"  # about two on an idle machine
 
     @pytest.mark.parametrize("name", BIG)
     def test_costs_little_memory(self, name):
@@ -88,10 +88,14 @@ class TestWhatItSaysIsStillRead:
         css = f"b{{content:\"a }} p{{{AWAY}}}\n}} q{{{AWAY}}}"
         assert _read(_sheet(css, f"<p>{WORDS}</p><div><q>away</q></div>")) == WORDS
 
-    def test_every_word_of_a_long_definition_list_is_kept_once(self):
-        terms = [f"term{i}" for i in range(40)]
-        html = "<dl>" + "".join(f"<dt>{t}</dt>" for t in terms) + "<dd>one</dd><dd>two</dd><dt>last</dt><dd>three</dd></dl>"
-        assert _read(html).split("\n\n") == [*terms, "one", "two", "last: three"]
+    def test_every_word_of_a_long_definition_list_is_kept(self):
+        terms, long = [f"term{i}" for i in range(400)], "long " * 400
+        html = "<dl>" + "".join(f"<dt>{t}</dt>" for t in terms) + f"<dd>{long}</dd><dd>two</dd><dt>last</dt><dd>three</dd></dl>"
+        assert _read(html).split("\n\n") == [*terms, long.strip(), "two", "last: three"]
+
+    def test_terms_that_share_definitions_are_said_with_each(self):
+        assert _read("<dl><dt>Pier</dt><dt>Quay</dt><dd>one</dd><dd>two</dd></dl>").split("\n\n") == [
+            "Pier: one", "Quay: one", "Pier: two", "Quay: two"]
 
     def test_a_wide_tables_words_are_kept(self):
         html = f"<table><tr>{'<td>a</td>' * 900}</tr>{'<tr><td>b</td><td>c</td></tr>' * 900}</table>"
