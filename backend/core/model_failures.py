@@ -23,6 +23,10 @@ MODEL_FAILURE = {
 #: How `llm_providers` begins a refusal the platform's gateway made itself; what follows is its sentence.
 GATEWAY_REFUSED = "Model gateway refused the call: "
 
+#: How the gateway says it took a model out of its own catalogue: "Nova Pro is no longer available on Synapse. Pick
+#: another model for this agent." A person picks the replacement, so no stand-in answers for it (F1767).
+WITHDRAWN = " is no longer available on "
+
 
 def failure_sentence(exc: BaseException) -> str:
     """The sentence for one failed model call: the gateway's own, or ours for its kind; never the provider's. An

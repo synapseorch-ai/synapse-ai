@@ -113,6 +113,27 @@ async def _keyed_now() -> set[str]:
         return set()
 
 
+#: `fn() -> [model id, …]`: the closed catalogue's models that were on and no longer are, by the id an agent holds. Their
+#: note says "no longer available", where "isn't available yet" would promise a model that is not coming (F1767).
+Withdrawn = Callable[[], Awaitable[Any]]
+_withdrawn: Withdrawn | None = None
+
+
+def set_withdrawn_models(fn: Withdrawn | None) -> None:
+    global _withdrawn
+    _withdrawn = fn
+
+
+async def _withdrawn_now() -> set[str]:
+    if _withdrawn is None:
+        return set()
+    try:
+        return {str(m) for m in (await _withdrawn() or ())}
+    except Exception:  # noqa: BLE001 — not read: the note says "yet", as with no host
+        _log.warning("the host's withdrawn models were not read", exc_info=True)
+        return set()
+
+
 async def _names(models: list[str]) -> dict[str, str]:
     """Each model as a person reads it: "Claude Haiku 5.5 (synapse.claude-haiku-5-5)" where its name is known, else
     its id."""
@@ -154,6 +175,7 @@ async def _said(models: list[str]) -> dict[str, tuple[str | None, bool]]:
                                    if detect_provider_from_model(m) in _closed])
     out: dict[str, tuple[str | None, bool]] = {}
     open_ones: list[str] = []
+    withdrawn: set[str] | None = None  # asked for once, and only when a closed catalogue's model is not offered
     for model in wanted:
         provider = detect_provider_from_model(model)
         if provider in _closed:
@@ -169,8 +191,12 @@ async def _said(models: list[str]) -> dict[str, tuple[str | None, bool]]:
             listed = ", ".join(m if unnamed else names[m] for m in served[:_NAMED])
             more = f" and {len(served) - _NAMED} more" if len(served) > _NAMED else ""
             pick = f" You can pick {listed}{more}, or" if listed else " Pick another model, or"
-            out[model] = (f"{names.get(model, model)} isn't available on {_closed[provider]} yet, so it can't answer "
-                          f"here.{pick} leave the model out for the workspace's default.", True)
+            if withdrawn is None:
+                withdrawn = await _withdrawn_now()
+            state = (f"is no longer available on {_closed[provider]}" if model in withdrawn
+                     else f"isn't available on {_closed[provider]} yet")
+            out[model] = (f"{names.get(model, model)} {state}, so it can't answer here.{pick} leave the model out for "
+                          "the workspace's default.", True)
             continue
         if found is not None and offers(found, model):
             # The workspace's own choices offer it (its key, address or sign-in is there): nothing to say.
