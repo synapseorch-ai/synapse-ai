@@ -8,8 +8,8 @@ call a model. Now they draw it by its config (`run/model.ts` `stepRole`): a Tool
 `templatePath` gives each step's role beside its type, and `pathLabel` counts by them; the path's tiles, the
 workflow list's row, an example's card, the canvas's step (its icon and its glow as it works), the canvases' minimaps
 and a step's result card use the roles. So do the editor's step panel and Chat's step line (F1782), which went on
-drawing such a step as calling a model beside a canvas that did not. The palette stays as
-it is: an entry there is a type with no config yet, and a new Tool step asks a model.
+drawing such a step as calling a model beside a canvas that did not, and the tile beside what a step produced in Chat
+(F1795), which was a model's robot whatever the step was. The palette stays as it is: an entry there is a type with no config yet, and a new Tool step asks a model.
 
 Chat's stream names a step by its id and type only, so its line reads the rest from the workflow the page has read for
 its header. A nested workflow's step comes under its parent step's id with its own type, and a workflow may not be read
@@ -147,3 +147,35 @@ def test_chats_step_line_is_drawn_by_that_role():
     chat = (SRC / "app/(app)/page.tsx").read_text("utf-8")
     assert "role={stepLineRole(" in chat and "steps: o.steps" in chat, "the line's role, from the workflow the page read"
     assert "role ?? 'logic'" in chat and "!role && 'bg-transparent'" in chat, "no role known: no role's ground"
+
+
+# ── the tile beside what a step produced ─────────────────────────────────────
+
+def started(step_id: str, step_type: str) -> dict:
+    return {"role": "assistant", "content": "", "msgType": "step_start", "orchStepId": step_id, "stepType": step_type}
+
+
+def produced(step_id: str | None) -> dict:
+    return {"role": "assistant", "content": "{}", "msgType": "agent_step_result", "orchStepId": step_id}
+
+
+@pytest.mark.parametrize("thread, step_type", [
+    ([started("fetch", "tool"), produced("fetch")], "tool"),
+    # A Parallel's branches: both started before either ended.
+    ([started("fetch", "tool"), started("draft", "llm"), produced("fetch")], "tool"),
+    ([started("fetch", "tool"), started("draft", "llm"), produced("draft")], "llm"),
+    # A nested workflow's steps all come under its parent step's id: the newest is the one that ended.
+    ([started("run_child", "workflow"), started("run_child", "tool"), started("run_child", "llm"), produced("run_child")], "llm"),
+    ([produced("fetch")], None),                                    # a reopened chat keeps no step lines
+    ([started("fetch", "tool"), produced(None)], None),
+    ([started("fetch", "tool"), produced("draft")], None),
+])
+def test_what_a_step_produced_takes_the_type_its_line_named(node, thread, step_type):
+    got = node(f"return {{ type: L.resultStepType({json.dumps(thread)}, {len(thread) - 1}) ?? null }};")
+    assert got["type"] == step_type
+
+
+def test_only_a_step_that_called_a_model_has_the_models_tile():
+    chat = (SRC / "app/(app)/page.tsx").read_text("utf-8")
+    assert "resultStepType(messages, idx)" in chat
+    assert "stepType && role !== 'model'" in chat, "a Tool step's result beside its own icon, not a robot (F1795)"
