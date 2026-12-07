@@ -363,6 +363,9 @@ class _Markdown:
         return _lines(self._inline(node)).strip()
 
     def _children(self, node) -> None:
+        self._nodes(node.children)
+
+    def _nodes(self, nodes) -> None:
         from bs4 import NavigableString
 
         run: list[str] = []
@@ -373,7 +376,7 @@ class _Markdown:
                 self.blocks.append(text)
             run.clear()
 
-        for child in node.children:
+        for child in nodes:
             if isinstance(child, NavigableString):
                 run.append(str(child))
             elif child.name in _BLOCK:
@@ -390,13 +393,7 @@ class _Markdown:
             if text:
                 self.blocks.append("#" * int(name[1]) + " " + text)
         elif name in ("ul", "ol"):
-            items = []
-            for k, li in enumerate(node.find_all("li", recursive=False), start=1):
-                text = self._text(li).replace("\n", " ")
-                if text:
-                    items.append(f"{k}. {text}" if name == "ol" else f"- {text}")
-            if items:
-                self.blocks.append("\n".join(items))
+            self._list(node)
         elif name == "pre":
             code = node.get_text().strip("\n")
             if code.strip():
@@ -410,15 +407,56 @@ class _Markdown:
         elif name == "table":
             self._table(node)
         elif name == "dl":
-            for dt in node.find_all("dt"):
-                dd = dt.find_next_sibling("dd")
-                term, value = self._text(dt), self._text(dd) if dd is not None else ""
-                if term or value:
-                    self.blocks.append(f"{term}: {value}" if value else term)
+            self._terms(node)
         elif name in ("hr", "br"):
             return
         else:  # p, div, section, article, li, figure, …: their own children decide
             self._children(node)
+
+    def _list(self, node) -> None:
+        """The list's items, and what stands between them (a sub-list, a wrapper, loose words) where it stands (F1796)."""
+        items: list[str] = []
+        loose: list = []
+        count = 0
+        for child in [*node.children, None]:
+            if child is not None and child.name != "li":
+                loose.append(child)
+                continue
+            if any(c.get_text(strip=True) for c in loose):
+                self.blocks.append("\n".join(items))
+                items = []
+                self._nodes(loose)
+            loose = []
+            if child is not None:
+                count += 1
+                text = self._text(child).replace("\n", " ")
+                if text:
+                    items.append(f"{count}. {text}" if node.name == "ol" else f"- {text}")
+        self.blocks.append("\n".join(items))
+
+    def _terms(self, node) -> None:
+        """A definition list: each definition with its term, or with each of the terms that share it (F1796)."""
+        terms: list[str] = []
+        defined = True
+        parts = [part for child in node.children for part in (child.children if child.name == "div" else [child])]
+        for part in [*parts, None]:
+            name = part.name if part is not None else "dt"
+            if name == "dt":
+                if defined:
+                    terms, defined = [], False
+                if part is None:
+                    self.blocks.extend(terms)
+                elif text := self._text(part):
+                    terms.append(text)
+            elif name == "dd":
+                value = self._text(part)
+                if value:
+                    self.blocks.extend([f"{term}: {value}" for term in terms] or [value])
+                elif not defined:
+                    self.blocks.extend(terms)
+                defined = True
+            elif part.get_text(strip=True):
+                self._nodes([part])
 
     def _table(self, node) -> None:
         """The table's own rows: those of a table inside it are that one's (F1792).
