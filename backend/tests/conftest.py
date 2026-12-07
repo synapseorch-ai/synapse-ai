@@ -559,3 +559,33 @@ def scale_app(test_app, fake_redis):
     test_app.state.arq_redis = AsyncMock()
     test_app.state.pg_session_factory = object()  # sentinel; PG helpers are mocked per-test
     return test_app
+
+
+@pytest.fixture
+def seconds_of():
+    """What a call costs, in seconds of one ordinary machine, for a test that holds a cost down.
+
+    Wall time holds nothing on a shared runner, where the suite also runs under coverage: so it is this thread's own
+    processor time, with no tracer on, against a fixed piece of work timed just before.
+    """
+    import re
+    import sys
+    import time
+
+    def timed(call) -> float:
+        tracer = sys.gettrace()
+        sys.settrace(None)
+        start = time.thread_time()
+        try:
+            call()
+            return time.thread_time() - start
+        finally:
+            sys.settrace(tracer)
+
+    def work() -> None:
+        seen: dict[str, int] = {}
+        for i in range(20_000):
+            word = f"w{i % 999}"
+            seen[word] = seen.get(word, 0) + len(re.sub("[0-9]", "", word))
+
+    return lambda call: 0.012 * timed(call) / max(min(timed(work) for _ in range(3)), 1e-4)

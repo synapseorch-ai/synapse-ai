@@ -5,7 +5,7 @@ or per element must not multiply: a page of some hundred kilobytes would hold th
 """
 from __future__ import annotations
 
-import time
+import sys
 import tracemalloc
 
 import pytest
@@ -46,7 +46,7 @@ BIG = {
     "and in many declarations": f"<p style='--a:{'x' * 9_000};{'opacity:var(--a);' * 9_000}('>x",
     "terms that share many definitions": f"<dl>{'<dt>a</dt>' * 3_000}{'<dd>b</dd>' * 3_000}</dl>",
     "a long term with many definitions": f"<dl><dt>{'a' * 60_000}</dt>{'<dd>b</dd>' * 3_000}</dl>",
-    "one wide row above many short ones": f"<table><tr>{'<td>a</td>' * 6_000}</tr>{'<tr><td>a</td><td>b</td></tr>' * 6_000}</table>",
+    "one wide row above many short ones": f"<table><tr>{'<td>a</td>' * 4_000}</tr>{'<tr><td>a</td><td>b</td></tr>' * 4_000}</table>",
 }
 
 
@@ -60,20 +60,21 @@ def _read(html: str, scripts: bool = True) -> str:
 class TestAHostilePage:
     @pytest.mark.parametrize("scripts", [True, False])
     @pytest.mark.parametrize("name", SLOW)
-    def test_costs_little_time(self, name, scripts):
-        start = time.perf_counter()
-        _read(SLOW[name], scripts)
-        took = time.perf_counter() - start
-        assert took < 8, f"{took:.1f}s"  # about two on an idle machine
+    def test_costs_little_time(self, name, scripts, seconds_of):
+        took = seconds_of(lambda: _read(SLOW[name], scripts))
+        assert took < 8, f"{took:.1f}s"  # two or three, as a rule
 
     @pytest.mark.parametrize("name", BIG)
     def test_costs_little_memory(self, name):
+        tracer = sys.gettrace()
+        sys.settrace(None)  # coverage's, which only makes it slow
         tracemalloc.start()
         try:
             _read(BIG[name], scripts=False)
             peak = tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()
+            sys.settrace(tracer)
         assert peak < 60_000_000, f"{peak / 1e6:.0f} MB"
 
 

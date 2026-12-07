@@ -7,8 +7,6 @@ out, judged on the element that holds the words.
 """
 from __future__ import annotations
 
-import time
-
 import pytest
 
 from core.knowledge.parse.html import html_to_markdown
@@ -271,14 +269,11 @@ HOSTILE = {
 class TestAHostileSheet:
     @pytest.mark.parametrize("scripts", [True, False])
     @pytest.mark.parametrize("name", HOSTILE)
-    def test_costs_little_and_never_fails(self, name, scripts):
+    def test_costs_little_and_never_fails(self, name, scripts, seconds_of):
         body = "<div>" * 100 + f"<p class='x'>{WORDS}</p>" * 1500 + "</div>" * 100
-        plain = time.perf_counter()
-        _read("", body, scripts=scripts)
-        start = time.perf_counter()
-        _read(HOSTILE[name], body, scripts=scripts)
-        took = time.perf_counter() - start - (start - plain)
-        assert took < 4, f"{took:.1f}s"  # about a second on an idle machine
+        took = seconds_of(lambda: _read(HOSTILE[name], body, scripts=scripts))
+        took -= seconds_of(lambda: _read("", body, scripts=scripts))
+        assert took < 4, f"{took:.1f}s"  # about one
 
     def test_a_page_too_big_to_work_out_is_read_as_if_it_had_no_sheet(self):
         body = f"<p class='x'>{WORDS}</p>" * 9000
