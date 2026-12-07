@@ -119,8 +119,11 @@ class TestWhoIsTold:
     async def test_an_agent_that_can_act_is_told_who_writes_the_record(self, fake_llm, answered):  # noqa: F811
         await _tools(NOTE)
         await _turn(fake_llm, ["Hello."], "send_note")
-        for words in (TOLD, "[Turn N — Action]", "[Turn N — Observation]", "your own calls"):
-            assert words in fake_llm.calls[0]["sys_prompt"], words
+        system = fake_llm.calls[0]["sys_prompt"]
+        for words in (TOLD, "The system writes that record", "your own calls", "Never write the record yourself"):
+            assert words in system, words
+        # A model shown the record's own markers began to write them, and a result it made up with them (F1409).
+        assert "— Action]" not in system and "— Observation]" not in system
 
     async def test_an_agent_with_no_tools_is_not(self, fake_llm):
         await _turn(fake_llm, ["Hello."])

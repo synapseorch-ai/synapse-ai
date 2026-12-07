@@ -3,8 +3,6 @@ Tool definitions, aggregation, and system prompt construction.
 Extracted from server.py to eliminate duplication between chat() and chat_stream().
 """
 import json
-import datetime
-import zoneinfo
 
 import anyio
 from dataclasses import dataclass
@@ -743,6 +741,38 @@ TASK_LIST_SECTION = (
 )
 
 
+#: How a turn's calls are kept, told to an agent that holds a tool that can change something outside the workspace
+#: (F1803). The record is in the user's message, where newer models doubt a tool's result: they took their own calls
+#: for text somebody pasted, and made them again.
+OWN_CALLS_SECTION = """
+### HOW YOUR WORK ON A MESSAGE IS KEPT
+While you answer a message, the system keeps a record under it: each step you took, with your call and then its result. The steps are numbered from 1 for every message. The system writes that record, not the person: those are your own calls, and they ran. Read a result there as the result of your call, and never make a call again only because its record is in the message. Never write the record yourself: make the call, and its result is added for you.
+"""
+
+#: The newest calls `own_calls_note` names; older ones are counted.
+OWN_CALLS_LISTED = 20
+
+
+def own_calls_note(lines: list[str], made: int, asked: str = "") -> str:
+    """The end of the message, once a call that changes something outside has run (F1803): `lines` are the newest of
+    the `made` calls, each its tool and arguments. Never a result, which is somebody else's text. `asked` is the start
+    of the message they answer: without it, "send it again" read as still to do, its send taken for the first one. It
+    says when calling again is right, or a check still pending and a run after a fix would stop too."""
+    if not lines:
+        return ""
+    earlier = made - len(lines)
+    return "\n".join([
+        "### CALLS YOU HAVE MADE FOR THIS MESSAGE",
+        *([f"The message: {json.dumps(asked, ensure_ascii=False)}"] if asked else []),
+        "After it arrived, and to answer it, you made these calls, and they ran:",
+        *([f"({earlier} earlier call{'s' if earlier != 1 else ''} not shown)"] if earlier > 0 else []),
+        *(f"{n}. {line}" for n, line in enumerate(lines, earlier + 1)),
+        "Calls for earlier messages are not in this list. If the message asks to send or do something again, the call "
+        "here is that again: it is done. Call once more only for what is still missing: another person or item, a "
+        "result that says it failed or isn't finished, or a check to run again after a change.",
+    ])
+
+
 def build_system_prompt(agent_system_template, tools_json, session_id, session_state_getter,
                         memory_store, agent_id=None, turns_remaining=None, max_turns=None,
                         inject_tools=True, native_reasoning=False, task_list=True):
@@ -867,10 +897,9 @@ def build_volatile_tail(session_id, session_state_getter, turns_remaining=None, 
     `session_id` and `session_state_getter` are accepted and no longer read:
     they fed the report-RAG block, removed with the rest of report RAG (D158).
     """
-    now = datetime.datetime.now(zoneinfo.ZoneInfo("UTC"))
-    current_date = now.strftime("%B %d, %Y")
-    current_time = now.strftime("%I:%M %p")
-    timezone = "UTC"
+    # The day of the week and the server's own time, as a workflow's steps read them (F1804): in UTC, an agent that
+    # knew the opening hours told an afternoon caller the shop was closed.
+    from core.orchestration.context import datetime_context
 
     # ── Resolve turn-budget block (volatile) ──
     turns_block = ""
@@ -900,12 +929,7 @@ You have **{turns_remaining} turn(s) remaining** out of {max_turns} total.
 - On the last turn you MUST answer in plain text (no tool calls), even if the task is not fully complete.
 """
 
-    tail = f"""
-### CURRENT DATE & TIME CONTEXT
-**Current Date:** {current_date}
-**Current Time:** {current_time}
-**Timezone:** {timezone}
-"""
+    tail = datetime_context()
     if turns_block:
         tail += turns_block
     return tail.strip("\n")

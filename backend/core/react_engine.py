@@ -23,6 +23,8 @@ from core.tool_scope import call_kwargs_for
 from core.vault import maybe_vault, MentionReader
 from core.compaction import maybe_compact
 from core.session import (
+    DIGEST_ARGS_CHARS,
+    _clip as _clip_text,
     _get_session_id, _get_session_state,
     _apply_sticky_args,
     get_recent_history_messages, _get_conversation_history,
@@ -34,7 +36,8 @@ from core.model_wait import ModelWait
 from core.secret_scrub import reveal_secrets as _reveal_secrets, scrub_secrets as _scrub_secrets, scrub_secrets_in as _scrub_secrets_in
 from core.answer_filter import AnswerFilter, readable_thought, strip_copied_digest
 from core.tool_call_shapes import calls_in, is_pseudo_format, leading_objects, parallel_calls
-from core.tools import ALL_TOOLS_TOKEN_BUDGET, aggregate_all_tools, build_system_prompt, build_volatile_tail, DEFAULT_TOOLS_BY_TYPE
+from core.tools import (ALL_TOOLS_TOKEN_BUDGET, OWN_CALLS_LISTED, OWN_CALLS_SECTION, aggregate_all_tools, build_system_prompt,
+                        build_volatile_tail, own_calls_note, DEFAULT_TOOLS_BY_TYPE)
 from core import tool_policy as _tool_policy
 from core import chat_approval as _chat_approval
 from core import turn_limit as _turn_limit
@@ -2037,6 +2040,9 @@ async def run_agent_step(
     # Kept by a hash of the call, on the step's snapshot: a resumed step goes on counting.
     _read_window: dict[str, int] = {k: int(v) for k, v in ((resume_state or {}).get("repeat_window") or {}).items()}
     _reads_only: set[str] = set()
+    # The calls this turn made that changed something outside, told back at the end of the message (F1803): how many,
+    # and the newest as lines.
+    _own_calls: dict = {"made": 0, "lines": [], **((resume_state or {}).get("own_calls") or {})}
     # And for a round (F476): one reply's calls, all of them, made again by the next reply with the same arguments
     # and the same results. gpt-4.1-mini made the same three searches three replies in a row (A,B,C,A,B,C,A,B,C),
     # where no call is like the one just before it. The same counts as for a call, told after the whole round.
@@ -2208,6 +2214,8 @@ async def run_agent_step(
             "guard_declined": sorted(_guard_declined),
             "guard_parked": dict(_guard_parked),
             "guard_again": sorted(_guard_again),
+            **({"own_calls": {**_own_calls, "lines": [_scrub_secrets(line) for line in _own_calls["lines"]]}}
+               if _own_calls["made"] else {}),
         }
         if not _workflow_step:
             # A chat turn's panels, for a pause's resume to save them
@@ -2554,22 +2562,34 @@ async def run_agent_step(
     # tool by its method, F488; an MCP tool by its hints). A tool that declares nothing is left alone (eb 11-11): most
     # MCP servers declare nothing, and their reads in one reply stay one turn. Never the engine's own bookkeeping, a
     # step's finish, or the builder's own tools, which change this workspace or the run's own state.
-    _cut_at_acting = None
-    if _writes_its_calls(current_model):
-        from core import builder_access as _access
-        from core.builder_guard import acts as _acts
-        from core.tools import tool_hints as _hints
+    from core import builder_access as _access
+    from core.builder_guard import acts as _acts
+    from core.tools import tool_hints as _hints
 
-        _inside = (frozenset(_visitor_mod.ENGINE_TOOLS) | frozenset(MEMORY_TOOL_NAMES) | frozenset(_kn_names)
-                   | frozenset(_board_names) | frozenset(_team_tool_names) | _access.READS | _access.CARDS
-                   | _access.WRITES | _access.ANYWHERE | _access.OWN_RUN_ONLY
-                   | {TASK_TOOL_NAME, LEGACY_TASK_TOOL_ALIAS, SKILL_TOOL_NAME, SPAWN_SUBTASK_TOOL_NAME,
-                      "delegate_to_agent", _step_refs.SUBMIT_OUTPUT, *_finish})
+    _inside = (frozenset(_visitor_mod.ENGINE_TOOLS) | frozenset(MEMORY_TOOL_NAMES) | frozenset(_kn_names)
+               | frozenset(_board_names) | frozenset(_team_tool_names) | _access.READS | _access.CARDS
+               | _access.WRITES | _access.ANYWHERE | _access.OWN_RUN_ONLY
+               | {TASK_TOOL_NAME, LEGACY_TASK_TOOL_ALIAS, SKILL_TOOL_NAME, SPAWN_SUBTASK_TOOL_NAME,
+                  "delegate_to_agent", _step_refs.SUBMIT_OUTPUT, *_finish})
 
-        def _cut_at_acting(name: str) -> bool:
-            tool = _tool_by_name.get(name)
-            return (name not in _inside and tool is not None and _hints(tool).declared
-                    and _acts(name, tool))
+    def _acts_outside(name: str, *, declared: bool = True) -> bool:
+        tool = _tool_by_name.get(name)
+        return (name not in _inside and tool is not None and (_hints(tool).declared or not declared)
+                and _acts(name, tool))
+
+    _cut_at_acting = _acts_outside if _writes_its_calls(current_model) else None
+    # Whose calls are told back (F1803). A caller that runs the tools itself is as it was, and a browser's actions have
+    # their own list. A tool that declares nothing may only read, so it is never listed; its agent is still told who
+    # writes the record.
+    _told_of_calls = tool_executor is None and any(
+        _acts_outside(n, declared=False) and not _is_browser_tool(n) for n in _tool_by_name if isinstance(n, str))
+
+    def _note_own_call(name: str, args: dict) -> None:
+        if not _told_of_calls or _is_browser_tool(name) or not _acts_outside(name):
+            return
+        line = f"{name} {_clip_text(json.dumps(args or {}, default=str, ensure_ascii=False), DIGEST_ARGS_CHARS)}"
+        _own_calls["made"] += 1
+        _own_calls["lines"] = [*_own_calls["lines"], line][-OWN_CALLS_LISTED:]
 
     # ── Streaming the answer (U72) ───────────────────────────────────────────
     # Each model call gets a fresh filter; what it shows goes out as
@@ -2721,6 +2741,8 @@ async def run_agent_step(
                 native_reasoning=_native_reasoning,
                 task_list=_task_tool_enabled,  # taught only where offered (F803)
             )
+            if _told_of_calls:
+                active_sys_prompt += OWN_CALLS_SECTION
             if system_prompt_extra:
                 active_sys_prompt = active_sys_prompt + "\n\n" + system_prompt_extra
             # Iteration banner: prepended so it can't be drowned out by a long
@@ -2763,6 +2785,8 @@ async def run_agent_step(
                 tail_parts.append(_render_browser_state(browser_action_history, _browser_snapshot))
             if _unavailable_note:
                 tail_parts.append(_unavailable_note)
+            tail_parts.append(own_calls_note(_own_calls["lines"], _own_calls["made"],
+                                             "" if automated else _clip_text(user_message, DIGEST_ARGS_CHARS)))
             tail_parts.append(build_volatile_tail(session_id, _get_session_state, turns_remaining, max_turns))
             volatile_tail = "\n\n".join(part for part in tail_parts if part)
 
@@ -4265,6 +4289,7 @@ async def run_agent_step(
                                     if _result.stderr:
                                         _log.debug(f"Python tool stderr: {len(_result.stderr)} chars")
 
+                                _note_own_call(tool_name, tool_args)
                                 raw_output = _vaulted(tool_name, raw_output, threshold=_budget.spill_at)
                                 current_context_text += f"\n[Turn {turn + 1} — Observation] Tool '{tool_name}' returned:\n{raw_output}\n"
                                 tools_used_summary.append(f"{tool_name}: {raw_output}")
@@ -4325,6 +4350,7 @@ async def run_agent_step(
 
                             json_resp, raw_output = _http_tool.decode(resp, target_tool)
                             _ground_keys.update(_grounded.known([raw_output]))  # an answer (F1744)
+                            _note_own_call(tool_name, tool_args)
 
                             # Vault large outputs
                             raw_output = _vaulted(tool_name, raw_output, threshold=_budget.spill_at)
@@ -4574,6 +4600,7 @@ async def run_agent_step(
                         )
                         _log.debug(f"📤 Tool Result ({tool_name}): [browser, {len(raw_output)} chars in tail, history={len(browser_action_history)} actions]")
                     else:
+                        _note_own_call(tool_name, tool_args)
                         current_context_text += f"\n[Turn {turn + 1} — Observation] Tool '{tool_name}' returned:\n{raw_output}\n"
                         _log.debug(f"📤 Tool Result ({tool_name}): {len(raw_output)} chars")
 
