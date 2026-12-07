@@ -93,11 +93,14 @@ class Page(BeautifulSoup):
     def _is_open(self, name: str, scope: frozenset[str]) -> bool:
         if not self.open_tag_counter.get(name):
             return False
-        outside = scope is _TABLE_SCOPE and not self.open_tag_counter.get("table")
+        if not self.open_tag_counter.get("table"):  # no table: a row or cell is no part of the page to a browser
+            part = name in _SECTIONS
+            return next((tag.name == name for tag in reversed(self.tagStack)
+                         if tag.name == name or (tag.name not in _SECTIONS and (part or tag.name in scope))), False)
         for tag in reversed(self.tagStack):
             if tag.name == name:
                 return True
-            if tag.name not in _SECTIONS if outside else tag.name in scope:
+            if tag.name in scope:
                 return False
         return False
 
