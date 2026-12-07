@@ -199,7 +199,9 @@ jobs:
           python - <<'PY'
           import json, pathlib, subprocess, urllib.request
           record = json.loads((pathlib.Path.home() / ".synapse" / "install.json").read_text())
-          out = subprocess.run([record["tool_python"], "-m", "synapse", "status", "--json"],
+          # -P keeps this checkout off sys.path. Without it the checkout's own `synapse`
+          # answers, for the checkout, and says the install is not running (F1799).
+          out = subprocess.run([record["tool_python"], "-P", "-m", "synapse", "status", "--json"],
                                capture_output=True, text=True).stdout.strip().splitlines()[-1]
           status = json.loads(out)
           assert status["ready"], status
