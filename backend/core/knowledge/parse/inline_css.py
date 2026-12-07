@@ -125,10 +125,19 @@ class InlineStyle:
 
 
 def read_style(style: str) -> InlineStyle:
-    parts, certain = _split(style)
+    declared, certain = declarations(style)
     out = InlineStyle(certain=certain)
+    for prop, value, important in declared:
+        out.declare(prop, value, important)
+    return out
+
+
+def declarations(style: str) -> tuple[list[tuple[str, str, bool]], bool]:
+    """Each declaration in order, as (property, value, important), and whether all of it was read for certain."""
+    parts, certain = _split(style)
     if not certain:  # where a browser picks up again after a broken part is not certain either: each piece counts
         parts = [*parts, *re.split(r"[;{}]", style)]
+    out = []
     for part in parts:
         name, colon, value = part.partition(":")
         if not colon:
@@ -137,9 +146,9 @@ def read_style(style: str) -> InlineStyle:
         value = _SPACES.sub(" ", _IMPORTANT.sub("", value)).strip(" ").lower()
         for prop, said in _longhands(_unescape(name).strip(_WS).lower(), value):
             if "\\" in said and prop in _READ:  # an escaped digit makes a name, not a size
-                out.certain = False
-            out.declare(prop, _unescape(said), important)
-    return out
+                certain = False
+            out.append((prop, _unescape(said), important))
+    return out, certain
 
 
 def font_tag_size(size: str) -> float | None:

@@ -17,6 +17,10 @@ What is kept is what a reader of the page reads:
   the words beside it are not: email builders set `font-size:0` on a cell and a
   size on its text. HTML comments go too, counted apart, and so does
   `<![CDATA[…]]>`, a comment to a browser unless the page is XML.
+* **Hidden by the page's own `<style>` sheet, off the screen, in a box cut to
+  nothing or in its background's colour** (`page_css.py`, F1794): left out where
+  no script runs. On a web page a sheet also hides what a click or a scroll
+  shows (an FAQ's answer, a tab), so there only what no page shows later goes.
 * **Hiding on the page itself is not hidden text** (F1776): a site may serve
   its `<html>` or `<body>` hidden until its script runs. That hides all of the
   page or none of it, so it is read as shown — except where no script runs (an
@@ -41,6 +45,7 @@ from urllib.parse import urljoin
 
 from core.knowledge.parse.formats import ReadContext
 from core.knowledge.parse.inline_css import MEDIUM_PX, MIN_PX, InlineStyle, font_tag_size, read_style
+from core.knowledge.parse.page_css import drop_styled_away, read_page_css
 from core.knowledge.parsed import ParsedDocument, ParserInfo, ParseWarning
 
 PARSER = ParserInfo(name="html", version="2")
@@ -90,12 +95,14 @@ def html_to_markdown(html: str | bytes, *, url: str | None = None, scripts: bool
     for markup in soup.find_all(string=lambda s: isinstance(s, (Doctype, Declaration, ProcessingInstruction))):
         markup.extract()  # markup a reader never sees (the doctype, `<?xml …?>`, Outlook's `<![if …]>`): not its words
     meta = _metadata(soup, url)
+    css = read_page_css(soup, scripts=scripts, xml=xml)
     for tag in soup.find_all(_DROP):
         tag.decompose()
     for tag in soup.find_all(_is_page_title):
         tag.decompose()
     page = _page_itself(soup)
-    hidden = 0
+    hiding = [tag for tag in page if _hides_the_page(tag)]  # by its own `style`, before its sheets add to it
+    hidden = drop_styled_away(soup, page, css, scripts=scripts)
     for tag in soup.find_all(_is_hidden):
         if tag.decomposed or any(tag is p for p in page):
             continue
@@ -104,11 +111,12 @@ def html_to_markdown(html: str | bytes, *, url: str | None = None, scripts: bool
         tag.decompose()
     # After those, so a part that is itself hidden is gone before the page is asked whether it shows a part of itself.
     for tag in page:
-        if not tag.decomposed and _hides_the_page(tag) and (not scripts or _shows_a_part(tag, page)):
+        if not tag.decomposed and (any(tag is p for p in hiding) or (not scripts and _is_unseen(tag))) and (
+                not scripts or _shows_a_part(tag, page)):
             if tag.get_text(strip=True):
                 hidden += 1
             tag.decompose()
-    hidden += _drop_unseen_text(soup, [tag for tag in page if not tag.decomposed])
+    hidden += _drop_unseen_text(soup, [tag for tag in page if not tag.decomposed], scripts)
     root = _content_root(soup)
     for tag in list(root.find_all(_CHROME)):
         if tag.decomposed or (tag.name == "header" and tag.find(["h1", "h2", "h3"]) is not None):
@@ -235,9 +243,9 @@ def _shows_a_part(tag, page: list) -> bool:
                                 if not any(part is p for p in page))
 
 
-def _drop_unseen_text(soup, page: list) -> int:
-    """Drop the words whose `visibility` or text size hides them, and count the elements that hide some. What `page`,
-    the document's own `<html>` and `<body>`, says of itself is not hiding here: it was judged before."""
+def _drop_unseen_text(soup, page: list, scripts: bool) -> int:
+    """Drop the words whose `visibility` or text size hides them, and count the elements that hide some. Where scripts
+    run, what `page`, the document's own `<html>` and `<body>`, says of itself is not hiding: it was judged before."""
     from bs4 import Tag
 
     shown = {id(soup): (True, MEDIUM_PX)}  # each element's visibility and text size
@@ -260,7 +268,8 @@ def _drop_unseen_text(soup, page: list) -> int:
         visible = style.visible(visible)
         size = hint if hint and "font-size" not in style.declared else style.size(size, root)
         if any(node is p for p in page):
-            visible, size = True, size if size >= MIN_PX else MEDIUM_PX
+            if scripts:
+                visible, size = True, size if size >= MIN_PX else MEDIUM_PX
             root = size if node.name == "html" else root
         shown[id(node)] = visible, size
         if not (visible and size >= MIN_PX):
