@@ -9,7 +9,8 @@ call a model. Now they draw it by its config (`run/model.ts` `stepRole`): a Tool
 workflow list's row, an example's card, the canvas's step (its icon and its glow as it works), the canvases' minimaps
 and a step's result card use the roles. So do the editor's step panel and Chat's step line (F1782), which went on
 drawing such a step as calling a model beside a canvas that did not, and the tile beside what a step produced in Chat
-(F1795), which was a model's robot whatever the step was. The palette stays as it is: an entry there is a type with no config yet, and a new Tool step asks a model.
+(F1795), which was a model's robot whatever the step was. The palette stays as it is: an entry there is a type with no
+config yet, and a new Tool step asks a model.
 
 Chat's stream names a step by its id and type only, so its line reads the rest from the workflow the page has read for
 its header. A nested workflow's step comes under its parent step's id with its own type, and a workflow may not be read
@@ -145,7 +146,7 @@ def test_chats_step_line_takes_the_steps_role_and_never_guesses_a_tool_steps(nod
 
 def test_chats_step_line_is_drawn_by_that_role():
     chat = (SRC / "app/(app)/page.tsx").read_text("utf-8")
-    assert "role={stepLineRole(" in chat and "steps: o.steps" in chat, "the line's role, from the workflow the page read"
+    assert "role={lineRole(" in chat and "stepLineRole(" in chat and "steps: o.steps" in chat, "the line's role, from the workflow the page read"
     assert "role ?? 'logic'" in chat and "!role && 'bg-transparent'" in chat, "no role known: no role's ground"
 
 

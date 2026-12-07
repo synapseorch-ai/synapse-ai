@@ -42,7 +42,7 @@ import {
   type BrowserAction, type BrowserEvent, type BrowserSessionEvent, type FrameMemory,
 } from '@/components/browser';
 import { readWithStallTimeout } from '@/lib/sse';
-import { stepLineRole } from '@/lib/stepLine';
+import { resultStepType, stepLineRole } from '@/lib/stepLine';
 import { formatRelativeTime } from '@/lib/relativeTime';
 import { refusedAnswerMessage } from '@/lib/answers';
 import { callNote, isFailed, resultOf, shownResult, tallyOf } from '@/lib/callMarks';
@@ -244,8 +244,11 @@ function CopyAnswer({ text }: { text: string }) {
 }
 
 // ─── Sub-agent Result Bubble ─────────────────────────────────────────────────
-function AgentStepResult({ msg, onCollectDataSubmit }: {
+function AgentStepResult({ msg, stepType, role, onCollectDataSubmit }: {
   msg: Message;
+  /** The step's type and role, as its line above says them. */
+  stepType?: string;
+  role?: StepRole | null;
   onCollectDataSubmit: (values: Record<string, unknown>) => void;
 }) {
   // Fallback chain: content → data.content → data.result → empty
@@ -253,7 +256,10 @@ function AgentStepResult({ msg, onCollectDataSubmit }: {
   const anchor = `src-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   return (
     <AgentTurn
-      avatar={<AgentAvatar className="bg-machine-subtle text-accent-ink"><Bot className="h-3.5 w-3.5" aria-hidden /></AgentAvatar>}
+      // A model's words beside the robot; what a step made without one beside the step's own icon (F1795).
+      avatar={stepType && role !== 'model'
+        ? <StepIcon type={stepType} role={role ?? 'logic'} className={cn('size-7 rounded-lg', !role && 'bg-transparent')} />
+        : <AgentAvatar className="bg-machine-subtle text-accent-ink"><Bot className="h-3.5 w-3.5" aria-hidden /></AgentAvatar>}
       aside={(msg.data as { answerBelow?: boolean } | undefined)?.answerBelow ? undefined : <CopyAnswer text={displayContent} />}
       className="group"
     >
@@ -3022,6 +3028,10 @@ function ChatConversation({ tab, onChange, onBusy, onOpenAgent, onOpenChat, onBr
     );
   };
 
+  /** A step's role, from the workflow the page has read. */
+  const lineRole = (stepId?: string, stepType?: string) =>
+    stepLineRole(workflowSteps?.id === workflowId ? workflowSteps?.steps : null, stepId, stepType ?? '');
+
   const renderMessage = (msg: Message, idx: number) => {
     // ── Orchestration start / complete banners ──
     if (msg.msgType === 'orchestration_start') {
@@ -3045,17 +3055,20 @@ function ChatConversation({ tab, onChange, onBusy, onOpenAgent, onOpenChat, onBr
       return (
         <div key={idx}>
           <StepDivider stepName={msg.stepName || msg.content} stepType={msg.stepType}
-            role={stepLineRole(workflowSteps?.id === workflowId ? workflowSteps?.steps : null, msg.orchStepId, msg.stepType ?? '')} />
+            role={lineRole(msg.orchStepId, msg.stepType)} />
         </div>
       );
     }
 
     // ── A workflow step's result ──
     if (msg.msgType === 'agent_step_result') {
+      const stepType = resultStepType(messages, idx);
       return (
         <AgentStepResult
           key={idx}
           msg={msg}
+          stepType={stepType}
+          role={lineRole(msg.orchStepId, stepType)}
           onCollectDataSubmit={handleCollectDataSubmit}
         />
       );
