@@ -3327,6 +3327,130 @@ async def check_canvasfit(browser) -> str:
 
 
 @check
+async def check_canvasrefit(browser) -> str:
+    """The canvas fits its workflow again when the space it has changes, until the person moves the view (F1811).
+
+    A workflow opened while Synapse AI's panel was open was fitted into what the panel left, and stayed that small, in
+    the top left corner, after the panel closed. The view the canvas chose itself now follows its space: the panel
+    closing or opening, the window's size. Once the person has panned, zoomed or moved a step, nothing moves it for
+    them, and a step's card opening only slides it.
+    """
+    stamp = int(time.time())
+    a, b = f"orch_uismoke_refa_{stamp}", f"orch_uismoke_refb_{stamp}"
+    for oid, name in ((a, "ui-smoke refit A"), (b, "ui-smoke refit B")):
+        built = laid_out_orchestration(oid, 6)
+        for i, step in enumerate(built["steps"]):  # As Synapse AI places the steps it builds.
+            step.update(position_x=-600 + 260 * i, position_y=(0, -180, 0, 180)[i % 4])
+        api("/api/orchestrations", "POST", {**built, "name": name})
+    ctx = await browser.new_context(viewport={"width": WIDE[0], "height": WIDE[1]})
+    await ctx.route("**/api/builder/conversation", _answer({"conversation": None}))
+    page = await ctx.new_page()
+    problems: list[str] = []
+
+    async def at() -> tuple[float, float, float]:
+        await asyncio.sleep(0.9)
+        return tuple(await page.evaluate("""() => {
+            const m = new DOMMatrix(getComputedStyle(document.querySelector('.react-flow__viewport')).transform);
+            return [m.e, m.f, m.a];
+        }"""))
+
+    def same(one, two) -> bool:
+        return abs(one[0] - two[0]) < 2 and abs(one[1] - two[1]) < 2 and abs(one[2] - two[2]) < 0.005
+
+    async def fitted(when: str) -> tuple[float, float, float]:
+        """The view now, which has to be the one Fit view gives."""
+        now = await at()
+        await page.get_by_role("button", name="Fit view").click()
+        want = await at()
+        if not same(now, want):
+            problems.append(f"{when}: it stands at {now[2]:.0%}, and Fit view gives {want[2]:.0%}")
+        return want
+
+    async def panel(show: bool) -> None:
+        if show:
+            await page.locator("main").get_by_role("button", name="Change with AI").first.click()
+            await page.get_by_test_id("assistant-panel").wait_for(timeout=15_000)
+        else:
+            await page.get_by_role("button", name="Close Synapse AI").click()
+
+    async def size(width: int, height: int) -> None:
+        await page.set_viewport_size({"width": width, "height": height})
+
+    try:
+        await page.goto(f"{APP}/workflows?id={a}", wait_until="domcontentloaded")
+        await _wf_canvas(page)
+        await panel(True)
+        beside = await fitted("the panel opened")
+        await _wf_open_from_picker(page, "ui-smoke refit B")
+        await _wf_canvas(page)
+        await fitted("opened beside the panel")
+        await panel(False)
+        whole = await fitted("the panel closed")
+        if whole[2] < beside[2] * 1.3:
+            problems.append(f"the panel took no room ({beside[2]:.0%} beside it, {whole[2]:.0%} without): this proves nothing")
+
+        # The other tab was left beside the panel, at the size the canvas chose: it comes back fitted.
+        await _wf_strip(page).get_by_role("tab", name=re.compile("refit A")).click()
+        await _wf_canvas(page)
+        await fitted("a tab nobody moved, back after the panel closed")
+        await size(1280, 800)
+        small = await fitted("a smaller window")
+
+        await page.locator(".react-flow__node").nth(2).click()
+        card = await at()
+        if abs(card[2] - small[2]) > 0.005:
+            problems.append(f"a step's card opening changed the zoom from {small[2]:.0%} to {card[2]:.0%}")
+        await page.keyboard.press("Escape")
+
+        async def holds(what: str) -> None:
+            """The person did `what`: the window and the panel leave the view alone."""
+            mine = await at()
+            await size(*WIDE)
+            if not same(mine, await at()):
+                problems.append(f"after {what}, a wider window moved the view")
+            await panel(True)
+            if not same(mine, await at()):
+                problems.append(f"after {what}, the panel opening moved the view")
+            await panel(False)
+            if not same(mine, await at()):
+                problems.append(f"after {what}, the panel closing moved the view")
+            await size(1280, 800)
+            await at()
+            await page.get_by_role("button", name="Fit view").click()
+            await at()
+
+        async def drag(x: float, y: float) -> None:
+            await page.mouse.move(x, y)
+            await page.mouse.down()
+            await page.mouse.move(x + 60, y + 48, steps=6)
+            await page.mouse.up()
+
+        await page.get_by_role("button", name="Zoom in").first.click()
+        await holds("Zoom in")
+        await drag(300, 640)
+        await holds("a pan")
+        await page.mouse.move(300, 640)
+        await page.mouse.wheel(0, -240)
+        await holds("the wheel")
+        step = await page.locator(".react-flow__node").nth(1).bounding_box()
+        await drag(step["x"] + step["width"] / 2, step["y"] + step["height"] / 2)
+        await page.keyboard.press("Escape")
+        await holds("moving a step")
+        # A click on the empty canvas is not a move.
+        await page.mouse.click(300, 640)
+        await size(*WIDE)
+        await fitted("a click on the empty canvas, then a wider window")
+    finally:
+        await ctx.close()
+        drop_fixture(a)
+        drop_fixture(b)
+    if problems:
+        raise AssertionError("; ".join(problems))
+    return (f"six steps at {beside[2]:.0%} beside the panel and {whole[2]:.0%} once it closes; a zoom, a pan, the wheel "
+            "or a moved step keeps the view where the person put it")
+
+
+@check
 async def check_palettelink(browser) -> str:
     """A step added from the step list follows the step that is selected.
 
