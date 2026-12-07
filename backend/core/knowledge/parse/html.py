@@ -29,7 +29,8 @@ What is kept is what a reader of the page reads:
 * **Markdown:** headings, paragraphs, lists, tables, code, quotes. Links keep
   their text only (no remote URL is rendered; 16 §3.8); images are dropped.
 
-bs4 with the standard library's parser: no new dependency, no network.
+bs4 with the standard library's parser, ended where HTML lets an end tag be left
+out (`optional_tags.py`): no new dependency, no network.
 """
 from __future__ import annotations
 
@@ -80,7 +81,9 @@ def html_to_markdown(html: str | bytes, *, url: str | None = None, scripts: bool
     from bs4 import BeautifulSoup, Comment
     from bs4.element import CData, Declaration, Doctype, ProcessingInstruction
 
-    soup = BeautifulSoup(html, "html.parser")
+    from core.knowledge.parse.optional_tags import Page
+
+    soup = (BeautifulSoup if xml else Page)(html, "html.parser")
     comments = soup.find_all(string=lambda s: isinstance(s, Comment if xml else (Comment, CData)))
     for c in comments:
         c.extract()

@@ -10,6 +10,7 @@ These hold:
   - an end tag whose element a browser has already closed closes nothing else, so a table in a paragraph stays whole;
   - what a browser still hides stays hidden, and text after a hidden element's unwritten end is read;
   - an open `<b>` or its kind, which a browser carries on into the next element with its hiding, is left as it was;
+  - a row or cell outside any table ends no other element;
   - XHTML, where every end tag is written, is read as written.
 
 The pages here are made up.
@@ -32,7 +33,7 @@ def read(body: str, **kw) -> str:
     ("<ol><li><p>Oars<li><p>Rope</ol>", "1. Oars\n2. Rope"),
     ("<p>Dear Ada,<p>Your boat is ready.<h2>Hours</h2><p>9 to 5<ul><li>Not Sunday</ul>",
      "Dear Ada,\n\nYour boat is ready.\n\n## Hours\n\n9 to 5\n\n- Not Sunday"),
-    ("<p>One<div>Two</div>Three</p>Four", "One\n\nTwo\n\nThree\nFour"),
+    ("<p>One<div>Two</div>Three</p>Four", "One\n\nTwo\n\nThree\n\nFour"),
     ("<dl><dt>Dock<dd>Four<dt>Opens<dd>9 am</dl>", "Dock: Four\n\nOpens: 9 am"),
     ("<table><tr><th>Item<th>Price<tr><td>Rope<td>$12<tr><td>Oars<td>$40</table>",
      "| Item | Price |\n|---|---|\n| Rope | $12 |\n| Oars | $40 |"),
@@ -68,6 +69,9 @@ def test_an_end_tag_already_closed_closes_nothing_else():
     ("<div hidden><ul><li>Secret<li>More</ul><p>Last</div>Seen", "Seen"),
     ("<p>Seen<b style='display:none'>Secret<p>Still secret", "Seen"),                   # a browser carries the <b> on
     ("<ul><li>Seen<font style='font-size:0'>Secret<li>Still secret</ul>", "- Seen"),
+    ("<p>Seen</p><h3 hidden>Secret<b>more<h2>Still secret</h2></b></h3>", "Seen"),
+    ("Seen<dl><dd hidden><dl><dd><b hidden>Secret</dl>Secret<dt>Still secret</dl>", "Seen"),
+    ("<p>Seen</p><tr><div hidden>Secret</tr>Still secret</div>", "Seen"),              # no table: no row to end
 ])
 def test_what_a_browser_hides_stays_hidden(body, said):
     assert read(body) == said
@@ -89,5 +93,6 @@ def test_a_long_one_is_read_and_read_quickly(one, many):
     soup = Page(f"<table>{one * many}</table>" if one.startswith("<tr") else one * many, "html.parser")
     assert len(soup.find_all(True)) >= many and time.process_time() - began < 10
     if "Boat" in one:
-        text = read(f"<table>{one * 3000}</table>" if one.startswith("<tr") else f"<ul>{one * 3000}</ul>")
+        around = {"<tr": "table", "<li": "ul"}.get(one[:3], "div")
+        text = read(f"<{around}>{one * 3000}</{around}>")
         assert text.count("Boat") == 3000
