@@ -3432,6 +3432,11 @@ async def check_canvasrefit(browser) -> str:
         await page.mouse.move(300, 640)
         await page.mouse.wheel(0, -240)
         await holds("the wheel")
+        await page.get_by_role("button", name="Minimap", exact=True).click()
+        small_map = await page.locator(".react-flow__minimap").bounding_box()
+        await drag(small_map["x"] + 60, small_map["y"] + 40)
+        await page.get_by_role("button", name="Minimap", exact=True).click()
+        await holds("a drag on the minimap")
         step = await page.locator(".react-flow__node").nth(1).bounding_box()
         await drag(step["x"] + step["width"] / 2, step["y"] + step["height"] / 2)
         await page.keyboard.press("Escape")
@@ -3446,8 +3451,8 @@ async def check_canvasrefit(browser) -> str:
         drop_fixture(b)
     if problems:
         raise AssertionError("; ".join(problems))
-    return (f"six steps at {beside[2]:.0%} beside the panel and {whole[2]:.0%} once it closes; a zoom, a pan, the wheel "
-            "or a moved step keeps the view where the person put it")
+    return (f"six steps at {beside[2]:.0%} beside the panel and {whole[2]:.0%} once it closes; a zoom, a pan, the wheel, "
+            "the minimap or a moved step keeps the view where the person put it")
 
 
 @check
@@ -23521,11 +23526,12 @@ async def check_wftabsview(browser) -> str:
         await _wf_canvas(page)
         fitted_a = await page.evaluate(VIEWPORT)
         for _ in range(3):
-            await page.get_by_role("button", name="Zoom in").first.click()
+            await page.get_by_role("button", name="Zoom out").first.click()
             await asyncio.sleep(0.3)
-        await page.mouse.move(700, 500)
+        # Below the steps: a drag that starts on one moves the step, not the view.
+        await page.mouse.move(700, 720)
         await page.mouse.down()
-        await page.mouse.move(560, 430, steps=6)
+        await page.mouse.move(560, 650, steps=6)
         await page.mouse.up()
         await asyncio.sleep(0.6)
         moved_a = await page.evaluate(VIEWPORT)
