@@ -292,11 +292,13 @@ class StoreStateBackend:
                 "steps_completed": len(history),
                 "last_step_name": (history[-1].get("step_name") if history else None),
                 "waiting_for_human": bool(row.waiting_for_human),
+                # A finished run's, as its end summed them; an open run's, what it has spent so far (F1775).
                 "total_cost_usd": row.total_cost_usd,
                 # Why it stopped, for a failed or cancelled run (F257).
                 "error": failure_reason(row.status, history, row.step_progress),
             })
-        return summaries
+        from core.orchestration.run_spend import so_far
+        return await so_far(summaries)
 
 
 def _to_document(row) -> dict:
@@ -379,7 +381,9 @@ async def list_children(run_id: str) -> list[dict]:
             "current_step_id": row.current_step_id,
             "steps_completed": len(history),
             "waiting_for_human": bool(row.waiting_for_human),
+            # An open one's, what it has spent so far (F1775).
             "total_cost_usd": row.total_cost_usd,
             "error": failure_reason(row.status, history, row.step_progress),
         })
-    return children
+    from core.orchestration.run_spend import so_far
+    return await so_far(children)

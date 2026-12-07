@@ -23,7 +23,8 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { Checkbox, SearchInput, Select } from '@/components/ui';
 import { cn } from '@/lib/cn';
 
-import { money, type Clock } from './model';
+import { type Clock } from './model';
+import { RunCost } from './RunCost';
 import { RUN_DOT } from './RunList';
 import { StepPath } from './StepPath';
 import { Took, useClock, When } from './When';
@@ -272,7 +273,8 @@ function Row({
                 <LastRun row={row} clock={clock} known={runsKnown} />
             </span>
             <span className={num}>{run?.startedAt ? <Took start={run.startedAt} end={run.endedAt} /> : '—'}</span>
-            <span className={num} title={run?.costHint}>{run ? money(run.costUsd) : '—'}</span>
+            {/* Its last run's; one still open says what it has spent so far (F1775). */}
+            <span className={num} title={run?.costHint}>{run ? <RunCost run={run} stacked /> : '—'}</span>
             {(actions || menu) && (
                 <span className="relative z-10 flex items-center justify-end gap-0.5">
                     {actions?.(row)}
@@ -290,7 +292,7 @@ function Row({
                     <TriggerChip row={row} />
                     <span className="text-text-muted"><LastRun row={row} clock={clock} known={runsKnown} /></span>
                     {run?.startedAt && <span className="tabular-nums"><Took start={run.startedAt} end={run.endedAt} /></span>}
-                    {run && <span className="tabular-nums">{money(run.costUsd)}</span>}
+                    {run && <span className="tabular-nums"><RunCost run={run} /></span>}
                 </span>
                 {row.description && (
                     <span className="min-w-0 max-w-full truncate text-text-muted sm:flex-1 sm:basis-0" title={row.description}>

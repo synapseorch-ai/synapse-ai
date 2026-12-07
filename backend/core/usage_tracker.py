@@ -401,8 +401,18 @@ async def get_agent_summary(agent_id: str) -> dict:
     return await usage_store.agent_summary(agent_id)
 
 
+def _tokens_of(r: dict) -> int:
+    """A call's tokens as a run counts them (F1778): the total on its row, which has the prompt cache's reads and
+    writes in it beside input and output. A row kept with no total of its own (imported) counts its parts."""
+    return int(r.get("total_tokens") or 0) or sum(
+        int(r.get(k) or 0) for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"))
+
+
 async def get_usage_summary() -> dict:
     """Return aggregated cost/token totals grouped by model and session.
+
+    Every `total_tokens` here is the sum of its calls' own totals, so a run says
+    the same tokens in this summary as on its own page (F1778).
 
     Orchestration log entries (those with a non-null run_id) are grouped
     separately by run_id so that each orchestration run appears as a single
@@ -418,6 +428,7 @@ async def get_usage_summary() -> dict:
     total_cost = 0.0
     total_input = 0
     total_output = 0
+    total_tokens = 0
     total_cache_read = 0
     total_cache_write = 0
     total_savings = 0.0
@@ -440,6 +451,7 @@ async def get_usage_summary() -> dict:
         cost = r.get("estimated_cost", 0.0)
         inp = r.get("input_tokens", 0)
         out = r.get("output_tokens", 0)
+        tokens = _tokens_of(r)
         ctx = r.get("context_chars", 0)
         agent_id = r.get("agent_id", "unknown")
 
@@ -451,6 +463,7 @@ async def get_usage_summary() -> dict:
         total_cost += cost
         total_input += inp
         total_output += out
+        total_tokens += tokens
         total_cache_read += cache_r
         total_cache_write += cache_w
         total_savings += savings
@@ -476,7 +489,7 @@ async def get_usage_summary() -> dict:
         bm["requests"] += 1
         bm["input_tokens"] += inp
         bm["output_tokens"] += out
-        bm["total_tokens"] += inp + out
+        bm["total_tokens"] += tokens
         bm["estimated_cost"] = round(bm["estimated_cost"] + cost, 8)
         bm["cache_read_tokens"] += cache_r
         bm["cache_write_tokens"] += cache_w
@@ -510,7 +523,7 @@ async def get_usage_summary() -> dict:
             bsch["requests"] += 1
             bsch["input_tokens"] += inp
             bsch["output_tokens"] += out
-            bsch["total_tokens"] += inp + out
+            bsch["total_tokens"] += tokens
             bsch["context_chars"] += ctx
             bsch["estimated_cost"] = round(bsch["estimated_cost"] + cost, 8)
             bsch["models_used"].add(model)
@@ -547,7 +560,7 @@ async def get_usage_summary() -> dict:
             br["requests"] += 1
             br["input_tokens"] += inp
             br["output_tokens"] += out
-            br["total_tokens"] += inp + out
+            br["total_tokens"] += tokens
             br["context_chars"] += ctx
             br["estimated_cost"] = round(br["estimated_cost"] + cost, 8)
             br["cache_read_tokens"] += cache_r
@@ -579,7 +592,7 @@ async def get_usage_summary() -> dict:
             bs["requests"] += 1
             bs["input_tokens"] += inp
             bs["output_tokens"] += out
-            bs["total_tokens"] += inp + out
+            bs["total_tokens"] += tokens
             bs["context_chars"] += ctx
             bs["estimated_cost"] = round(bs["estimated_cost"] + cost, 8)
             bs["models_used"].add(model)
@@ -615,7 +628,7 @@ async def get_usage_summary() -> dict:
         "total_cost": round(total_cost, 8),
         "total_input_tokens": total_input,
         "total_output_tokens": total_output,
-        "total_tokens": total_input + total_output,
+        "total_tokens": total_tokens,
         "total_requests": total_requests,
         "total_cache_read_tokens": total_cache_read,
         "total_cache_write_tokens": total_cache_write,

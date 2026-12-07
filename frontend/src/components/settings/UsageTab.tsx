@@ -333,6 +333,10 @@ function SessionRow({ s }: { s: SessionStat }) {
             .map((log, i) => ({ ...log, globalIdx: i }))
         : [];
 
+    // A session's tokens count what the prompt cache read and wrote too, as a run's do (F1778). Said beside in and
+    // out, so the three add up to the row's figure.
+    const cached = s.total_tokens - s.input_tokens - s.output_tokens;
+
     return (
         <div role="rowgroup" data-usage-session className="border-b border-border">
             <div
@@ -400,7 +404,7 @@ function SessionRow({ s }: { s: SessionStat }) {
                                 {s.models_used.map(m => <Badge key={m} size="sm" className="max-w-[160px]"><span className="truncate">{m}</span></Badge>)}
                             </dd>
                         </div>
-                        <div><dt className="mb-1 text-text-faint">In / Out</dt><dd className="m-0 tabular-nums text-text-muted">{fmtK(s.input_tokens)} / {fmtK(s.output_tokens)}</dd></div>
+                        <div><dt className="mb-1 text-text-faint">In / Out</dt><dd className="m-0 tabular-nums text-text-muted">{fmtK(s.input_tokens)} / {fmtK(s.output_tokens)}{cached > 0 && <> · {fmtK(cached)} cached</>}</dd></div>
                         <div><dt className="mb-1 text-text-faint">Last active</dt><dd className="m-0 text-text-muted">{fmtDate(s.last_ts)}</dd></div>
                     </dl>
 

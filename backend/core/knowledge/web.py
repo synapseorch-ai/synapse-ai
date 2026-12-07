@@ -300,13 +300,31 @@ def fetched_counts(text: str) -> dict[str, int]:
     return out
 
 
+#: Larger than a file that holds only a front matter, a doctype and a title.
+_TITLE_ONLY_MAX_BYTES = 4096
+
+
+async def _kept_as_its_title(row: KnowledgeDocumentDB) -> bool:
+    """Whether a page's file holds its doctype and title as its content, as one hidden until its script ran was kept
+    before F1776. It is fetched whole at the next crawl: its validator would answer 304, and leave it so for good."""
+    from core.storage import get_blob_store
+
+    if not row.path.endswith(".md") or (row.size_bytes or 0) > _TITLE_ONLY_MAX_BYTES:
+        return False
+    data = await asyncio.to_thread(get_blob_store().get_bytes, f"vault/{row.path}")
+    text = (data or b"").decode("utf-8", errors="replace")
+    first = text.partition("\n---\n")[2].lstrip().partition("\n")[0].lower().split()
+    return first == ["html"] or first[:2] in (["html", "public"], ["html", "system"])
+
+
 def _render(body: bytes, content_type: str | None, url: str, header_robots: str | None):
     """(links, extract) for an HTML answer: read twice — for the crawl, then for the content."""
     from core.knowledge.fetch import decode_html, page_links
     from core.knowledge.parse.html import html_to_markdown
 
     text = decode_html(body, content_type)
-    return page_links(text, url, header_robots=header_robots), html_to_markdown(text, url=url)
+    return (page_links(text, url, header_robots=header_robots),
+            html_to_markdown(text, url=url, xml="xhtml" in (content_type or "").lower()))
 
 
 # ── state (engine `collections`, one row per source) ──────────────────────────
@@ -1353,7 +1371,8 @@ async def _page(c: _Crawl, url: str, *, links_needed: bool) -> PageLinks | None:
     validator = None
     if held is not None and held.etag and await _exists(held.path):
         # A page whose links a site crawl needs is fetched whole: a 304 has no links to follow.
-        validator = None if links_needed and held.path.endswith(".md") else held.etag
+        whole = (links_needed and held.path.endswith(".md")) or await _kept_as_its_title(held)
+        validator = None if whole else held.etag
     try:
         got = await c.fetcher.get(url, validator=validator, max_bytes=c.doc_cap)
     except RobotsDisallowed as exc:

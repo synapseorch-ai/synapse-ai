@@ -66,7 +66,7 @@ async def list_runs(limit: int = 20, workflow: str | None = None, before: str | 
     runs = await SharedState.list_runs(limit=max(1, min(limit, 200)),
                                        orchestration_ids={workflow} if workflow else None,
                                        before=_run_cursor(before) if before else None)
-    return await _with_scores(runs)
+    return await _with_names(await _with_scores(runs))
 
 
 def _run_cursor(before: str) -> tuple[datetime, str]:
@@ -102,6 +102,20 @@ async def runs_status(body: _RunTabs):
         if summary is not None:
             rows.append(summary)
     return {"runs": rows}
+
+
+async def _with_names(runs: list[dict]) -> list[dict]:
+    """Each run with its workflow's name, `None` once the workflow is deleted (F1784).
+
+    A screen that took the name from its own read of the workflows called every run's workflow deleted until that
+    read answered, or when it failed.
+    """
+    from core.store.resources import orchestration_names
+
+    names = await orchestration_names() if runs else {}
+    for run in runs:
+        run["orchestration_name"] = names.get(run.get("orchestration_id"))
+    return runs
 
 
 async def _with_scores(runs: list[dict]) -> list[dict]:
@@ -659,6 +673,7 @@ async def _step_usage(run) -> tuple[dict, list]:
     Best-effort, like the scores: a run page that failed to load because its
     usage rows could not be read would lose the run to save a breakdown of it.
     """
+    from core.orchestration.run_spend import is_open
     from core.orchestration.step_usage import calls_from_rows, sweep
     from core.usage_tracker import _ensure_pricing, get_usage_logs
 
@@ -667,7 +682,7 @@ async def _step_usage(run) -> tuple[dict, list]:
         if not rows:
             return {}, []
         return sweep(run.step_history or [], calls_from_rows(rows), unpriced=_unpriced(await _ensure_pricing()),
-                     run_id=run.run_id)
+                     run_id=run.run_id, live=is_open(run.status))
     except Exception:
         return {}, []
 
@@ -697,6 +712,11 @@ async def get_run_status(run_id: str, definition: bool = False):
         if definition:
             body["definition"] = restored.run.definition
         body["step_usage"], body["entry_usage"] = await _step_usage(restored.run)
+        # An open run's totals are what its calls have spent so far, a step still working included; its own are
+        # written at its end (F1775).
+        from core.orchestration.run_spend import so_far
+        await so_far([body])
+        await _with_names([body])
         return body
     except FileNotFoundError:
         # Checkpoints are only written at step boundaries, so a run still inside
@@ -705,7 +725,10 @@ async def get_run_status(run_id: str, definition: bool = False):
         # client re-attaches instead of seeing "Run not found".
         task = _active_tasks.get(run_id)
         if task is not None and not task.done():
-            return {"run_id": run_id, "status": "running", "step_history": [], "waiting_for_human": False}
+            from core.orchestration.run_spend import so_far
+            body = {"run_id": run_id, "status": "running", "step_history": [], "waiting_for_human": False,
+                    "total_tokens_used": 0, "total_cost_usd": 0.0}
+            return (await so_far([body]))[0]
         raise HTTPException(status_code=404, detail="Run not found")
 
 

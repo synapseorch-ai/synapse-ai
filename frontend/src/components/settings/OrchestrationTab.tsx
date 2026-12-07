@@ -96,6 +96,9 @@ const CANCELLED_LINE = '[Cancelled]';
 /** How long a reopened run's journal stays quiet before its replay counts as caught up (M3a-2). */
 const REPLAY_QUIET_MS = 300;
 
+/** How often the canvas reads a running run's record again for what its steps have spent: as the run page does. */
+const SPEND_EVERY_MS = 3000;
+
 /** The newest entry of a step in a run's history, by its index. */
 function lastEntryOf(history: StepExecution[], stepId: string, status?: string): number {
     for (let i = history.length - 1; i >= 0; i--) {
@@ -292,6 +295,9 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
         return () => window.removeEventListener(RESOURCE_SAVED_EVENT, onSaved);
     }, [dirty, selectedOrchId, loadSavedOrchestration]);
     const [agents, setAgents] = useState<any[]>([]);
+    // Whether the agents have been read: until they are, a step's agent is not yet known, never missing (F1785).
+    const [agentsRead, setAgentsRead] = useState(false);
+    const checkedAgents = agentsRead ? agents : undefined;
     // Knowledge (R1): its Retrieve and Ingest steps are offered only while it is
     // on, and their pickers list the workspace's knowledge bases.
     const knowledgeEnabled = useKnowledgeEnabled() === true;
@@ -476,7 +482,9 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
         }).catch(() => {}).finally(() => setListLoaded(true));
 
         fetch('/api/agents').then(r => r.json()).then(data => {
-            setAgents(Array.isArray(data) ? data : []);
+            if (!Array.isArray(data)) return;
+            setAgents(data);
+            setAgentsRead(true);
         }).catch(() => {});
 
         // A step's models are every picker's (F1603: not a signed-out CLI's).
@@ -881,7 +889,7 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
                     setOrchestrations([...orchestrations, saved]);
                 }
                 markSaved(saved);
-                const { errorCount } = validateOrchestration(saved, agents);
+                const { errorCount } = validateOrchestration(saved, checkedAgents);
                 if (errorCount > 0) {
                     showToast(`Saved, with ${errorCount} configuration error${errorCount !== 1 ? 's' : ''} still to fix`, 'warning');
                 } else {
@@ -1266,7 +1274,7 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
         // Errors are exactly the class the engine would fail on mid-run —
         // dangling targets, an agent step with no agent. Block here, where the
         // author can still fix them, instead of three steps into a paid run.
-        const { errorCount } = validateOrchestration(draft, agents);
+        const { errorCount } = validateOrchestration(draft, checkedAgents);
         if (errorCount > 0) {
             showToast(`Fix ${errorCount} configuration error${errorCount !== 1 ? 's' : ''} before running — see the marked steps`, 'error');
             return;
@@ -1597,36 +1605,52 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
     // so the record is read again a moment after the steps move — a call's row is
     // written as its step closes — and once more when the run ends. The same read
     // keeps what the steps wrote, for each step's result on the canvas (F902).
-    const [liveSpend, setLiveSpend] = useState<{ runId: string; stepUsage: RunRecord['stepUsage']; sharedState: Record<string, unknown> } | null>(null);
+    const [liveSpend, setLiveSpend] = useState<{
+        runId: string; stepUsage: RunRecord['stepUsage']; sharedState: Record<string, unknown>;
+        /** The steps as they stood when it was read. */
+        history: StepExecution[];
+    } | null>(null);
+    // A step still working moves nothing for as long as it works and spends all the while (F1780): while the run
+    // runs, the record is read again every few seconds, each read asked once the last has answered.
+    const stepsMoved = runHistory.length > 0;
     useEffect(() => {
-        if (!runOnCanvas || !runId || runHistory.length === 0) return;
+        if (!runOnCanvas || !runId || (!stepsMoved && runStatus !== 'running')) return;
         let live = true;
-        const timer = window.setTimeout(async () => {
+        let timer = 0;
+        const read = async () => {
             try {
                 const res = await fetch(`/api/orchestrations/runs/${encodeURIComponent(runId)}`);
-                if (!res.ok) return;
-                const data = await res.json();
-                if (live) {
+                const data = res.ok ? await res.json() : null;
+                if (live && data) {
                     setLiveSpend({
                         runId,
                         stepUsage: data.step_usage && typeof data.step_usage === 'object' ? data.step_usage : undefined,
                         sharedState: data.shared_state && typeof data.shared_state === 'object' ? data.shared_state : {},
+                        history: runHistory,
                     });
                 }
             } catch { /* the times still show; the spend comes with the next read */ }
-        }, 2500);
+            if (live && runStatus === 'running') timer = window.setTimeout(read, SPEND_EVERY_MS);
+        };
+        timer = window.setTimeout(read, 2500);
         return () => { live = false; window.clearTimeout(timer); };
-    }, [runOnCanvas, runId, runHistory, runStatus]);
+    }, [runOnCanvas, runId, runHistory, stepsMoved, runStatus]);
     const lastSteps = useMemo(() => {
         if (!draft) return null;
         if (runOnCanvas) {
-            return stepTimes({
+            const read = liveSpend && liveSpend.runId === runId ? liveSpend : null;
+            const times = stepTimes({
                 status: runStatus,
                 waitingForHuman: runStatus === 'paused' && !!humanPrompt,
                 currentStepId: runStatus === 'paused' ? waitingStep : null,
                 history: runHistory,
-                stepUsage: liveSpend && liveSpend.runId === runId ? liveSpend.stepUsage : undefined,
+                stepUsage: read?.stepUsage,
             }, draft);
+            // A step that has ended since that read: until the next, its figure is the one from while it worked (F1780).
+            for (const h of read?.history ?? []) {
+                if (h.status === 'running' && typeof times[h.step_id]?.costUsd === 'number') times[h.step_id].soFar = true;
+            }
+            return times;
         }
         return newestRun ? stepTimes(newestRun, draft) : null;
     }, [draft, runOnCanvas, runStatus, humanPrompt, waitingStep, runHistory, newestRun, liveSpend, runId]);
@@ -2092,6 +2116,7 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
                             shapeNotes={shapeNotes}
                             onChange={updateOrchestration}
                             agents={agents}
+                            agentsRead={agentsRead}
                             workflowNames={workflowNames}
                             knowledgeEnabled={knowledgeEnabled}
                             selectedStepId={selectedStepId}
@@ -2101,6 +2126,7 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
                                     frame="card"
                                     step={step}
                                     agents={agents}
+                                    agentsRead={agentsRead}
                                     allStepIds={allStepIds}
                                     onUpdate={updateStep}
                                     onDelete={() => deleteStep(step.id)}
@@ -2124,7 +2150,12 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
                             board={boardWorkflowId && boardCount !== null ? {
                                 count: boardCount,
                                 render: (close) => (
-                                    <OssBoardsHost><BoardPanel workflowId={boardWorkflowId} name={draft.name} onClose={close} /></OssBoardsHost>
+                                    <OssBoardsHost>
+                                        <BoardPanel
+                                            workflowId={boardWorkflowId} name={draft.name} onClose={close}
+                                            onRead={(b) => setBoardRead({ id: boardWorkflowId, count: b.open + b.claimed })}
+                                        />
+                                    </OssBoardsHost>
                                 ),
                             } : undefined}
                             renderSettings={(close) => (

@@ -190,6 +190,9 @@ async def _fail_stopped_run(run_id: str, reason: str) -> bool:
     restored.run.ended_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     # Why, on the run itself (F257): it has no failed step to say it.
     set_run_error(restored.run, reason)
+    # Its process ended before the engine's end summed what it spent: it keeps it here (F1775).
+    from core.orchestration.run_spend import write_spent
+    await write_spent(restored.run)
     await restored.checkpoint()
     # What it was running nested stopped with it (F257).
     await settle_descendants(run_id, "failed", reason)

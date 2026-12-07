@@ -33,6 +33,21 @@ function Get-PublishedSha256 {
     return (($text.Trim() -split '\s+')[0]).ToUpper()
 }
 
+# Run a program in this window and return its exit code.
+#
+# Start-Process, not `&`: inside a function whose result is assigned, `&` would
+# capture the installer's output instead of showing it, and the installer would
+# see no console to draw on or read keys from. And never with -Wait, which waits
+# for everything the program started too: the installer leaves Synapse running,
+# so the prompt would not come back until Synapse stopped.
+function Invoke-AndWait {
+    param([string]$FilePath, [string[]]$Arguments)
+    $process = Start-Process -FilePath $FilePath -ArgumentList $Arguments -NoNewWindow -PassThru
+    $null = $process.Handle  # without this, Windows PowerShell has no exit code to give once it ends
+    $process.WaitForExit()
+    return $process.ExitCode
+}
+
 function Install-Synapse {
     param([string[]]$Arguments)
 
@@ -97,14 +112,11 @@ function Install-Synapse {
         return 1
     }
 
-    # Hand over. Start-Process, not `&`: inside a function whose result is
-    # assigned, `&` would capture the installer's output instead of showing
-    # it, and the installer would see no console to draw on or read keys from.
+    # Hand over.
     $argv = @('run', '--no-project', '--quiet', '--python', '3.12', 'python', $pyz, '--uv', $uv)
     if ($Arguments) { $argv += $Arguments }
     $quoted = $argv | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }
-    $process = Start-Process -FilePath $uv -ArgumentList $quoted -NoNewWindow -Wait -PassThru
-    return $process.ExitCode
+    return Invoke-AndWait -FilePath $uv -Arguments $quoted
 }
 
 $synapseExit = Install-Synapse -Arguments $args

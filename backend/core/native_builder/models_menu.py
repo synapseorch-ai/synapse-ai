@@ -676,6 +676,8 @@ FAMILIES: dict[str, tuple[str, frozenset[str]]] = {
     "llama": ("llama", frozenset()), "mistral": ("mistral", frozenset({"mistral"})),
     "grok": ("grok", frozenset({"grok"})), "deepseek": ("deepseek", frozenset({"deepseek"})),
     "qwen": ("qwen", frozenset({"qwen"})), "kimi": ("kimi", frozenset({"moonshot"})),
+    # Bedrock serves Ergo through two profiles, so its name alone names two models (F1772).
+    "ergo": ("ergo", frozenset()),
 }
 #: Other words for a family.
 _SAME = {"anthropic": "claude", "openai": "gpt", "chatgpt": "gpt", "google": "gemini"}

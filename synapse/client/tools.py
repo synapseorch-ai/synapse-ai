@@ -175,8 +175,10 @@ def usage(args, api: ApiClient, out: Output):
     if charged:
         columns.append(("CHARGED", lambda r: f"${float(r.get('charged_usd') or 0):.4f}"))
     columns += [("TOKENS IN", lambda r: f"{int(r.get('input_tokens') or 0):,}"),
-                ("TOKENS OUT", lambda r: f"{int(r.get('output_tokens') or 0):,}"),
-                ("CALLS", lambda r: r.get("calls"))]
+                ("TOKENS OUT", lambda r: f"{int(r.get('output_tokens') or 0):,}")]
+    if "total_tokens" in total:  # as a run's and the screens' tokens are: the prompt cache's too
+        columns.append(("TOKENS", lambda r: f"{int(r.get('total_tokens') or 0):,}"))
+    columns.append(("CALLS", lambda r: r.get("calls")))
     out.table(rows, columns, empty="Nothing was spent in that window.")
     if rows:
         spent = f"${float(total.get('cost_usd') or 0):.4f}" + (" estimated" if charged else "")

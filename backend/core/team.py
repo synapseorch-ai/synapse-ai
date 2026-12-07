@@ -2,8 +2,8 @@
 
 A Team agent is a `delegate` whose `team` block says `mode: "team"` (Q1). Without the block it is
 today's delegate, one member at a time through `delegate_to_agent` (D204). In team mode, in the app's
-chat, a member's channel and OAI1 (a workflow step stays one at a time until TEAM1e; a visitor's turn
-and a phone call run the lead alone, Q9):
+chat, a member's channel, the OpenAI-compatible endpoint and a workflow's Agent step (inside the step's
+time and the run's cap; a visitor's turn and a phone call run the lead alone, Q9):
 
 * **The lead** gets `assign`, `message`, `wait` and `forward` in place of `delegate_to_agent`, and keeps
   its own tools (Q1b). `assign(member, task)` returns at once: the task becomes a card on the team's

@@ -35,6 +35,20 @@ def new_child_run_id(parent_run_id: str, step_id: str, depth: int) -> str:
     return f"{parent_run_id}__{step_id}_d{depth}_{secrets.token_hex(3)}"
 
 
+#: After `{parent}__`: the step, then what `new_child_run_id` adds, then the end or a run nested deeper.
+_STARTED_BY = re.compile(r"(.+?)_d\d+_[0-9a-f]{6}(?:__|$)")
+
+
+def step_that_started(parent_run_id: str, run_id: str) -> str | None:
+    """The step of `parent_run_id` that `run_id` runs under, itself or at any depth; None when its id names none.
+
+    An id minted before the suffix, or any other shape, names none.
+    """
+    prefix = f"{parent_run_id}__"
+    match = _STARTED_BY.match(run_id, len(prefix)) if run_id.startswith(prefix) else None
+    return match.group(1) if match else None
+
+
 _RUN_ID = re.compile(r"^run_(.+)_\d{13}_[0-9a-f]{6}$")
 
 

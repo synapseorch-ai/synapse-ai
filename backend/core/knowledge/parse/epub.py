@@ -16,7 +16,7 @@ from core.knowledge.parse.xmlread import attr, children, descendants, find, loca
 from core.knowledge.parse.zipguard import SafeZip
 from core.knowledge.parsed import ParsedDocument, ParserInfo
 
-PARSER = ParserInfo(name="epub", version="1")
+PARSER = ParserInfo(name="epub", version="2")
 _CONTENT_TYPES = ("application/xhtml+xml", "text/html", "application/x-dtbook+xml")
 
 
@@ -43,11 +43,11 @@ def read_epub(data: bytes, ctx: ReadContext) -> ParsedDocument:
         href, media = manifest.get(attr(ref, "idref"), ("", ""))
         path = posixpath.normpath(posixpath.join(folder, href.split("#")[0])) if href else ""
         if media in _CONTENT_TYPES and z.has(path):
-            chapters.append(path)
+            chapters.append((path, media != "text/html"))
 
     parts, hidden, comments = [], 0, 0
-    for path in chapters:
-        extract = html_to_markdown(z.read(path))
+    for path, xml in chapters:
+        extract = html_to_markdown(z.read(path), scripts=False, xml=xml)  # few book readers run a script
         hidden += extract.hidden_removed
         comments += extract.comments_removed
         if extract.markdown.strip():

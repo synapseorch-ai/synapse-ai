@@ -16,7 +16,8 @@ import Link from 'next/link';
 import { cn } from '@/lib/cn';
 
 import { useRunHost } from './host';
-import { money, type NestedRun } from './model';
+import { type NestedRun } from './model';
+import { RunCost } from './RunCost';
 
 const DOT: Record<string, string> = {
     completed: 'bg-success',
@@ -48,7 +49,7 @@ export function NestedRuns({ runs }: { runs: NestedRun[] }) {
                                 {child.steps_completed} step{child.steps_completed === 1 ? '' : 's'}
                             </span>
                             {child.total_cost_usd ? (
-                                <span className="shrink-0 tabular-nums text-text-faint">{money(child.total_cost_usd)}</span>
+                                <span className="shrink-0 tabular-nums text-text-faint"><RunCost run={{ status: child.status, costUsd: child.total_cost_usd }} /></span>
                             ) : null}
                             {child.error && (
                                 <span className="min-w-0 truncate text-danger" title={child.error}>{child.error}</span>

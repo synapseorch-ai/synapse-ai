@@ -22,9 +22,10 @@ import type { Orchestration } from '@/types/orchestration';
 import { isCapStop, isCreditStop } from './failures';
 import {
     DELETED_WORKFLOW,
-    bucketOf, dayKey, dayLabel, glyphOf, money, ordinal, RUN_LIST_GLYPH_MAX, type Clock, type RunBucket, type RunRow,
+    bucketOf, dayKey, dayLabel, glyphOf, ordinal, RUN_LIST_GLYPH_MAX, type Clock, type RunBucket, type RunRow,
 } from './model';
 import { PathGlyph } from './PathGlyph';
+import { RunCost } from './RunCost';
 import { TimeOfDay, Took, useClock, When } from './When';
 
 export type RunFilter = 'all' | RunBucket;
@@ -355,7 +356,8 @@ function Row({
             </span>
             <span role="cell" className={num}><Took start={row.startedAt} end={row.endedAt} /></span>
             {hasTokens && <span role="cell" className={num}>{row.tokens == null ? '—' : row.tokens.toLocaleString()}</span>}
-            <span role="cell" className={num} title={row.costHint}>{money(row.costUsd)}</span>
+            {/* An open run's is what it has spent so far, and says so (F1775). */}
+            <span role="cell" className={num} title={row.costHint}><RunCost run={row} stacked /></span>
             {hasScore && (
                 <span role="cell" className={cn(num, score.cls)} title={score.title}>
                     {row.score === null || row.score === undefined ? '—' : row.score.toFixed(1)}

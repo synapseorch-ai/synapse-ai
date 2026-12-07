@@ -23,12 +23,16 @@ export function AgentBoards({ agentId, own, onOwn, disabled }: {
 }) {
     const host = useBoardsHost();
     const api = useMemo(() => boardsApi(host.request), [host.request]);
-    const [shared, setShared] = useState<BoardFor[] | null>(null);
+    // Kept with the agent it was read for, so another agent's boards never show while its own are read (F1787).
+    const [read, setRead] = useState<{ agentId: string; boards: BoardFor[] } | null>(null);
+    const shared = read && read.agentId === agentId ? read.boards : null;
 
     useEffect(() => {
         if (!agentId) return;
         let live = true;
-        api.boardsFor('agent', agentId).then(b => { if (live) setShared(b); }).catch(() => { if (live) setShared([]); });
+        api.boardsFor('agent', agentId)
+            .then(boards => { if (live) setRead({ agentId, boards }); })
+            .catch(() => { if (live) setRead({ agentId, boards: [] }); });
         return () => { live = false; };
     }, [api, agentId]);
 

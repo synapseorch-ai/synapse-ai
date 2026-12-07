@@ -9,9 +9,16 @@ import { ClipboardList, X } from 'lucide-react';
 import { useHelpTopic } from '@/components/help';
 import { IconButton } from '@/components/ui';
 
+import type { BoardPage } from './board';
 import { BoardView } from './BoardView';
 
-export function BoardPanel({ workflowId, name, onClose }: { workflowId: string; name: string; onClose: () => void }) {
+export function BoardPanel({ workflowId, name, onClose, onRead }: {
+    workflowId: string;
+    name: string;
+    onClose: () => void;
+    /** The board, each time the panel reads it: the top bar's count follows (F1786). */
+    onRead?: (board: BoardPage['board']) => void;
+}) {
     useHelpTopic('orchestrations.board');
     return (
         <section aria-label="This workflow's board" className="flex h-full min-h-0 w-full flex-col">
@@ -26,7 +33,7 @@ export function BoardPanel({ workflowId, name, onClose }: { workflowId: string; 
                 <IconButton label="Close the board" onClick={onClose} size="sm" icon={X} />
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto p-4">
-                <BoardView boardRef={{ scope: 'workflow', scopeId: workflowId }} layout="panel" />
+                <BoardView boardRef={{ scope: 'workflow', scopeId: workflowId }} layout="panel" onRead={onRead} />
             </div>
         </section>
     );

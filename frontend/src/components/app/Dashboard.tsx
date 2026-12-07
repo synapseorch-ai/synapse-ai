@@ -38,7 +38,7 @@ import {
     weekRuns, weekStats, useClock, MoreToTry, moreToTry, type RunRecord, type RunRow, type ToolCall, type TryKey,
     type WaitingBrief,
 } from '@/components/run';
-import type { RunSummary } from '@/components/runs/summary';
+import { workflowNameOf, type RunSummary } from '@/components/runs/summary';
 import { pickStarters, SELF_HOSTED_STARTERS, StarterPrompts, WORK_IN, type Persona } from '@/components/starters';
 import { assistantChatHref } from '@/components/tabs';
 import { DELETED_WORKFLOW } from '@/components/run/model';
@@ -47,7 +47,7 @@ import { usdCompact } from '@/lib/money';
 import { plainText } from '@/lib/plainText';
 import { OSS_RUN_HOST, ossRunRecord, ossRunRow } from '@/lib/runHost';
 import type { Orchestration } from '@/types/orchestration';
-import { oneAtATime, readJson } from './homeReads';
+import { keptFresh, oneAtATime, readJson } from './homeReads';
 
 /** The runs Home counts: the latest 200, the most the list route gives. */
 const RUNS_READ = 200;
@@ -140,16 +140,33 @@ export function Dashboard({ docsMcp = false }: { docsMcp?: boolean }) {
             .catch(() => setRunsUnread(true));
     }, [runsRead]);
 
+    /**
+     * Home's spend and usage, as fresh as its runs (F1777): read wherever the runs are re-read, not once when Home
+     * opened, so a run that goes on spending while Home stays open moves the spend beside it. One at a time, and a
+     * read that fails keeps the figures last read (`keptFresh`).
+     */
+    const refreshSpend = useMemo(() => keptFresh(
+        () => readJson<Summary>('/api/usage/summary'),
+        (s) => { if (s && typeof s === 'object') setSummary(s); },
+    ), []);
+
+    /** Everything on Home that moves while it stays open: its runs and its spend (F1777). */
+    const refreshLive = useCallback(() => {
+        refreshRuns();
+        // A page out of view reads its spend when it is seen again, rather than every 10 s unseen.
+        if (document.visibilityState !== 'hidden') void refreshSpend();
+    }, [refreshRuns, refreshSpend]);
+
     const refreshCounts = useCallback(() => {
         const j = (url: string) => readJson<any>(url).catch(() => null);
         Promise.all([
-            j('/api/usage/summary'), j('/api/orchestrations'), j('/api/agents'),
+            // The spend joins the read a poll may have started (F1777); "Loading usage…" lasts until it answers.
+            refreshSpend(), j('/api/orchestrations'), j('/api/agents'),
             j('/api/schedules'), j('/api/mcp/servers'), j('/api/personal-details'), j('/api/settings'),
             j('/api/rubrics'), j('/api/knowledge/bases'), j('/api/settings/api-keys'), j('/api/messaging/channels'),
-        ]).then(([usage, orch, agentList, scheduleList, mcp, me, set, rubrics, bases, keys, channels]) => {
+        ]).then(([, orch, agentList, scheduleList, mcp, me, set, rubrics, bases, keys, channels]) => {
             // A list that could not be read is not an empty one: only one that came back as a list is taken (F1611).
             const list = (v: any): any[] | null => (Array.isArray(v) ? v : Array.isArray(v?.servers) ? v.servers : null);
-            if (usage) setSummary(usage);
             const [orchList, agentsList, schedulesList, appsList] = [list(orch), list(agentList), list(scheduleList), list(mcp)];
             if (orchList) setWorkflows(orchList);
             if (agentsList) setAgents(agentsList);
@@ -168,26 +185,27 @@ export function Dashboard({ docsMcp = false }: { docsMcp?: boolean }) {
             setKeyUsed(anyKeyUsed(keys));
             setLoaded(true);
         });
-    }, []);
+    }, [refreshSpend]);
 
     useEffect(() => {
         refreshRuns();
         refreshCounts();
-        const interval = setInterval(refreshRuns, 10000);
-        const onVisible = () => { if (document.visibilityState === 'visible') refreshRuns(); };
+        // The runs' cadence carries the spend too (F1777): no timer of its own, no faster read.
+        const interval = setInterval(refreshLive, 10000);
+        const onVisible = () => { if (document.visibilityState === 'visible') refreshLive(); };
         // The AI builder can add an agent or a workflow from any screen, and
         // the counts are of exactly those.
         const onSaved = () => { refreshRuns(); refreshCounts(); };
         document.addEventListener('visibilitychange', onVisible);
-        window.addEventListener(NOTIFICATION_EVENT, refreshRuns);
+        window.addEventListener(NOTIFICATION_EVENT, refreshLive);
         window.addEventListener(RESOURCE_SAVED_EVENT, onSaved);
         return () => {
             clearInterval(interval);
             document.removeEventListener('visibilitychange', onVisible);
-            window.removeEventListener(NOTIFICATION_EVENT, refreshRuns);
+            window.removeEventListener(NOTIFICATION_EVENT, refreshLive);
             window.removeEventListener(RESOURCE_SAVED_EVENT, onSaved);
         };
-    }, [refreshRuns, refreshCounts]);
+    }, [refreshRuns, refreshCounts, refreshLive]);
 
     // Oldest wait first: the one that has held a run up longest leads.
     const waiting = useMemo(
@@ -225,7 +243,7 @@ export function Dashboard({ docsMcp = false }: { docsMcp?: boolean }) {
         else if (i >= MAX_CARDS || records[r.run_id]) {
             more.push({
                 id: r.run_id,
-                workflowName: byWorkflow.get(r.orchestration_id)?.name ?? null,
+                workflowName: workflowNameOf(byWorkflow.get(r.orchestration_id), r),
                 prompt: record?.humanPrompt ?? null,
                 since: r.started_at ?? null,
             });
@@ -349,7 +367,7 @@ export function Dashboard({ docsMcp = false }: { docsMcp?: boolean }) {
                 {runsLoaded && (!showStart || startFolded || waitingCount > 0) && (
                     <RunHostProvider value={OSS_RUN_HOST}>
                         <div data-tour="home-needs-you">
-                            <NeedsYou runs={cards} more={more} tools={tools} hrefOf={runHref} onChanged={refreshRuns} />
+                            <NeedsYou runs={cards} more={more} tools={tools} hrefOf={runHref} onChanged={refreshLive} />
                         </div>
                     </RunHostProvider>
                 )}

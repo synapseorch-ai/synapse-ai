@@ -358,14 +358,32 @@ export function pathOrder(workflow: Pick<Orchestration, 'steps' | 'entry_step_id
     return order;
 }
 
-/** How deep each step sits inside containers (a Parallel's branches, a Loop's body). */
-export function containerDepths(workflow: Pick<Orchestration, 'steps'> | null | undefined): Map<string, number> {
+/** The container each step sits in (a Parallel's branches, a Loop's body). */
+function containerOf(workflow: Pick<Orchestration, 'steps'> | null | undefined): Map<string, string> {
     const parent = new Map<string, string>();
     for (const s of workflow?.steps ?? []) {
         for (const id of [...(s.parallel_branches ?? []).flat(), ...(s.loop_step_ids ?? [])]) {
             if (!parent.has(id)) parent.set(id, s.id);
         }
     }
+    return parent;
+}
+
+/** Whether a step sits inside a container, at any depth. */
+function isInside(parent: Map<string, string>, stepId: string, container: string): boolean {
+    const guard = new Set<string>();
+    let cur = parent.get(stepId);
+    while (cur && !guard.has(cur)) {
+        if (cur === container) return true;
+        guard.add(cur);
+        cur = parent.get(cur);
+    }
+    return false;
+}
+
+/** How deep each step sits inside containers (a Parallel's branches, a Loop's body). */
+export function containerDepths(workflow: Pick<Orchestration, 'steps'> | null | undefined): Map<string, number> {
+    const parent = containerOf(workflow);
     const depth = new Map<string, number>();
     for (const s of workflow?.steps ?? []) {
         let d = 0;
@@ -537,9 +555,13 @@ export function timelineRows(
     });
 
     // The step a live run is in has no entry until it ends: draw it from the
-    // newest end so far to now.
+    // newest end so far to now. What ended inside it, as a branch of a Parallel
+    // still working does, is not where it began (F1790).
     if (isLive(run.status) && run.currentStepId && !history.some((h) => h.step_id === run.currentStepId && (h.status === 'running' || h.status === 'paused'))) {
-        const ends = history.map((h) => toMs(h.ended_at)).filter((v): v is number => v !== null);
+        const current = run.currentStepId;
+        const parent = containerOf(workflow);
+        const ends = history.filter((h) => !isInside(parent, h.step_id, current))
+            .map((h) => toMs(h.ended_at)).filter((v): v is number => v !== null);
         const begin = ends.length ? Math.max(...ends) : origin;
         const step = steps.get(run.currentStepId);
         const type = step?.type ?? '';
@@ -677,6 +699,8 @@ export type StepTime = {
     times?: number;
     /** What its model calls cost, its passes summed; absent when the record has no breakdown. */
     costUsd?: number | null;
+    /** The step is still working or waiting on a person: its cost is what it has spent so far (F1780). */
+    soFar?: boolean;
     /** Cloud: its credits, its passes summed. */
     credits?: number;
 };
@@ -712,6 +736,7 @@ export function stepTimes(
             seconds: seconds.get(row.stepId) ?? null,
             ...(row.times ? { times: row.times } : null),
             ...(usage ? { costUsd: usage.cost_usd } : null),
+            ...(usage && isLive(run.status) && (row.state === 'running' || row.state === 'waiting') ? { soFar: true } : null),
             ...(credits ? { credits } : null),
         };
     }
@@ -869,6 +894,17 @@ export function money(usd: number | null | undefined): string {
 }
 
 /**
+ * A run's model cost as a list, a row or a card says it (F1775). A finished run's is what its end summed. An open
+ * run's (running, waiting on a person, queued) is what its calls have spent so far, which both products' reads give
+ * it, and `soFar` says so: its own figure is written at its end, and Home's Active now read "$0" beside steps that
+ * had spent. A figure the product does not know (`undefined`) or cannot price (`null`) is never "so far".
+ */
+export function runCost(run: { status?: string | null; costUsd?: number | null }): { text: string; soFar: boolean } {
+    const known = run.costUsd !== undefined && run.costUsd !== null;
+    return { text: money(run.costUsd), soFar: known && isLive(String(run.status ?? '')) };
+}
+
+/**
  * One history entry's spend: its own figure where the record has one per entry,
  * else its step's (a record from before `entry_usage`).
  */
@@ -881,6 +917,25 @@ export function entrySpend(
     const usage = run.entryUsage ? run.entryUsage[index] ?? undefined : run.stepUsage?.[entry.step_id];
     const credits = run.entryCredits ? run.entryCredits[index] ?? undefined : run.stepCredits?.[entry.step_id];
     return { usage, credits };
+}
+
+/**
+ * What the pass a step is working on has cost so far (F1780). It has no history entry until it ends, so it is its
+ * step's spend less what the step's finished passes hold. `undefined` when it has called no model yet or the record
+ * does not say, and `null` when nothing prices its calls, which is never said as $0.
+ */
+export function workingCost(
+    run: Pick<RunRecord, 'history' | 'stepUsage' | 'entryUsage'>,
+    stepId: string,
+): number | null | undefined {
+    const step = run.stepUsage?.[stepId];
+    const passes = run.history.flatMap((h, i) => (h.step_id === stepId ? [i] : []));
+    if (!step || (passes.length > 0 && !run.entryUsage)) return undefined;
+    const held = passes.map((i) => run.entryUsage?.[i]).filter((u): u is StepUsage => Boolean(u));
+    if (step.turns <= held.reduce((n, u) => n + u.turns, 0)) return undefined;
+    if (step.cost_usd === null || held.length === 0) return step.cost_usd;
+    const cost = Math.round((step.cost_usd - held.reduce((sum, u) => sum + (u.cost_usd ?? 0), 0)) * 1e6) / 1e6;
+    return cost > 0 ? cost : null;
 }
 
 /** "1 credit", "0.1 credits", "3.2 credits". */
@@ -958,12 +1013,17 @@ export function stepResult(
  * still open (running, or waiting on a person) read "0 tokens · $0 model cost" over steps that had spent real
  * money; open, the totals are its steps' usage so far (never less than the run's own), and `soFar` says so. A step
  * whose model has no price leaves the cost unknown, as the run's own does.
+ *
+ * A step still working has no history entry, so none of the steps' usage is its own yet (F1775): an open run's own
+ * totals, as the product reads them, are what its calls have spent so far, and they are said "so far" with no step
+ * usage at all.
  */
 export function runTotals(
     run: Pick<RunRecord, 'status' | 'tokens' | 'costUsd' | 'stepUsage'>,
 ): { tokens: number | null; costUsd: number | null; soFar: boolean } {
     const steps = Object.values(run.stepUsage ?? {});
-    if (!isLive(run.status) || steps.length === 0) return { tokens: run.tokens, costUsd: run.costUsd, soFar: false };
+    if (!isLive(run.status)) return { tokens: run.tokens, costUsd: run.costUsd, soFar: false };
+    if (steps.length === 0) return { tokens: run.tokens, costUsd: run.costUsd, soFar: run.tokens !== null || run.costUsd !== null };
     const tokens = steps.reduce((sum, u) => sum + (u.tokens || 0), 0);
     const unpriced = steps.some((u) => u.cost_usd === null);
     const cost = steps.reduce((sum, u) => sum + (u.cost_usd ?? 0), 0);
@@ -1066,20 +1126,21 @@ function shortDuration(seconds: number): string {
  * line however long the run or large the spend, and `full` for its title. Naveen saw a long run's minutes and cost
  * push the pill onto a second line, out of its 18 px.
  */
-export function pillText(time: Pick<StepTime, 'seconds' | 'times' | 'costUsd' | 'credits'>): { short: string; full: string } {
+export function pillText(time: Pick<StepTime, 'seconds' | 'times' | 'costUsd' | 'soFar' | 'credits'>): { short: string; full: string } {
     const times = time.times ? `${time.times}×` : null;
+    const soFar = time.soFar ? ' so far' : '';
     const cost = time.costUsd !== undefined && time.costUsd !== null ? time.costUsd : null;
     const full = [
         times,
         time.seconds !== null ? duration(time.seconds) : null,
         time.credits ? creditsText(time.credits) : null,
-        cost !== null ? money(cost) : null,
+        cost !== null ? `${money(cost)}${soFar}` : null,
     ].filter(Boolean).join(' · ');
     const short = [
         times,
         time.seconds !== null ? shortDuration(time.seconds) : null,
         time.credits ? (time.credits >= 1000 ? `${thousands(time.credits)} credits` : creditsText(time.credits)) : null,
-        cost !== null ? (cost >= 1000 ? `$${thousands(cost)}` : money(cost)) : null,
+        cost !== null ? `${cost >= 1000 ? `$${thousands(cost)}` : money(cost)}${soFar}` : null,
     ].filter(Boolean).join(' · ');
     return { short, full };
 }

@@ -37,3 +37,23 @@ export function oneAtATime<T>(read: () => Promise<T>): () => Promise<T> | null {
         return call;
     };
 }
+
+/**
+ * A figure Home keeps as fresh as its runs (F1777): `read` as a function asked whenever the runs are re-read, that
+ * gives what it read to `take`. One at a time, as `oneAtATime`, except that a caller while a read is pending gets that
+ * read's promise (Home's first counts wait on it); so a stalled backend holds one request, and an older answer never
+ * lands after a newer one. A read that fails or gives up is never taken: the figures last read stay, never "—" or $0
+ * over them. The promise gives what was read, or `null` for a read that failed, and never rejects.
+ */
+export function keptFresh<T>(read: () => Promise<T>, take: (value: T) => void): () => Promise<T | null> {
+    let pending: Promise<T | null> | null = null;
+    return () => {
+        if (pending) return pending;
+        const call = read().then(
+            (value) => { pending = null; take(value); return value; },
+            () => { pending = null; return null; },
+        );
+        pending = call;
+        return call;
+    };
+}

@@ -3,7 +3,8 @@
 One document per message: the subject as its heading and title, a header
 block (from, to, cc, date), then the body — plain text when the message has
 it, else its HTML through the web page extractor (`html.py`), whose hidden
-content is left out and counted as on any page.
+content is left out and counted as on any page. A mail client runs no script,
+so a hidden `<body>` is hidden content here too.
 
 **Attachments** are parsed by `parse_bytes`, each its own `ParsedDocument`
 under `attachments` (the chunker labels their chunks with the attachment's
@@ -31,8 +32,8 @@ from core.knowledge.parse.limits import ParseRefused
 from core.knowledge.parse.tree import DocBuilder
 from core.knowledge.parsed import MAX_ATTACHMENT_DEPTH, Attachment, ParsedDocument, ParserInfo
 
-EML_PARSER = ParserInfo(name="eml", version="1")
-MSG_PARSER = ParserInfo(name="msg", version="1")
+EML_PARSER = ParserInfo(name="eml", version="2")
+MSG_PARSER = ParserInfo(name="msg", version="2")
 _TOO_DEEP = f"Nested more than {MAX_ATTACHMENT_DEPTH} attachments deep; not read."
 
 
@@ -66,7 +67,7 @@ def _document(msg: _Message, ctx: ReadContext, parser: ParserInfo) -> ParsedDocu
         for block in paragraphs(msg.plain.replace("\r\n", "\n")).blocks:
             builder.add("paragraph", block.text, heading_path=path)
     elif msg.html:
-        extract = html_to_markdown(msg.html)
+        extract = html_to_markdown(msg.html, scripts=False)
         builder.hidden(extract.hidden_removed)
         blocks, _ = parse_markdown(extract.markdown)
         for block in blocks:

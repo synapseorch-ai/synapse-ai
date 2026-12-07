@@ -395,7 +395,7 @@ async def v2_run_status(
     if not row:
         raise HTTPException(404, detail=f"Run '{run_id}' not found.")
 
-    return {
+    body = {
         "run_id": row.run_id,
         "orchestration_id": row.orchestration_id,
         "status": row.status,
@@ -407,6 +407,9 @@ async def v2_run_status(
         "started_at": str(row.started_at) if row.started_at else None,
         "ended_at": str(row.ended_at) if row.ended_at else None,
     }
+    # A run a worker is still working: what its calls have spent so far; its own totals come at its end (F1775).
+    from core.orchestration.run_spend import so_far
+    return (await so_far([body]))[0]
 
 
 @router.get("/orchestrations/runs/{run_id}/stream")

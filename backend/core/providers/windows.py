@@ -56,6 +56,8 @@ WINDOWS: tuple[tuple[str, int], ...] = (
     ("nova-micro", 128_000),
     ("nova-premier", 1_000_000),
     ("nova-2-lite", 1_000_000),
+    # Ergo 1.0 (its Bedrock model card): 1M in, up to 128K out.
+    ("ergo-1", 1_000_000),
     # Meta (its model cards; Bedrock's ids spell 3.1 and 3.3 `llama3-1-` / `llama3-3-`). Llama 3 itself is 8K.
     ("llama-3.1", 128_000),
     ("llama-3.3", 128_000),

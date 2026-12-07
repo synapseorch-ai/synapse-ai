@@ -11,7 +11,7 @@
  * In a narrow place (a canvas card, a drawer) the columns stack. A person who may only read can neither drag nor see
  * a control that could be refused.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pencil, Trash2 } from 'lucide-react';
 
 import {
@@ -52,13 +52,15 @@ export function runLine(run: CurrentRun | null | undefined): string {
     return `this run started ${dayAndTime(run.started_at)}${words ? ` and ${words}` : ''}`;
 }
 
-export function BoardView({ boardRef, layout = 'page', onDeleted, onChanged }: {
+export function BoardView({ boardRef, layout = 'page', onDeleted, onChanged, onRead }: {
     boardRef: BoardRef;
     /** `page`: the hub's board, with its name, actions and access list. `panel`: in place (a canvas card, a drawer). */
     layout?: 'page' | 'panel';
     onDeleted?: () => void;
     /** A card or the board changed: the list's counts are read again. */
     onChanged?: () => void;
+    /** The board, each time it is read: a count beside it says the same (F1786). */
+    onRead?: (board: BoardPage['board']) => void;
 }) {
     const host = useBoardsHost();
     const api = useMemo(() => boardsApi(host.request), [host.request]);
@@ -82,9 +84,14 @@ export function BoardView({ boardRef, layout = 'page', onDeleted, onChanged }: {
     const [result, setResult] = useState('');
     const refKey = 'id' in boardRef ? boardRef.id : `${boardRef.scope}:${boardRef.scopeId}`;
 
+    const onReadRef = useRef(onRead);
+    useEffect(() => { onReadRef.current = onRead; });
+
     const load = useCallback(async () => {
         try {
-            setPage(await api.open(boardRef, { q }));
+            const read = await api.open(boardRef, { q });
+            setPage(read);
+            onReadRef.current?.(read.board);
             setNow(Date.now());
             setError('');
         } catch (e) {

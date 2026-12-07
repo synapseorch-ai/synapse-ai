@@ -20,6 +20,7 @@ import { ToolApprovalActions } from '@/components/notifications/ToolApproval';
 import { MAX_CARDS, NeedsYou, RunHostProvider, type RunRecord, type ToolCall, type WaitingBrief } from '@/components/run';
 import { Drawer } from '@/components/ui';
 import { plainText } from '@/lib/plainText';
+import { workflowNameOf } from '@/components/runs/summary';
 import { OSS_RUN_HOST, ossRunRecord } from '@/lib/runHost';
 import type { Orchestration } from '@/types/orchestration';
 
@@ -112,7 +113,8 @@ export function WaitingOnYouDrawer({ open, onClose, focus = null }: {
         else if (i >= MAX_CARDS || records[id]) {
             more.push({
                 id,
-                workflowName: workflow?.name ?? null,
+                // No record read (past the first few, or it would not read): its notification says whose run it is.
+                workflowName: data ? workflowNameOf(workflow, data) : n.title,
                 prompt: record?.humanPrompt ?? (n.body ? plainText(n.body) : null),
                 since: new Date(n.ts * 1000).toISOString(),
             });

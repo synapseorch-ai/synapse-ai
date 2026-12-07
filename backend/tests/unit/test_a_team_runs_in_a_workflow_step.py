@@ -236,3 +236,27 @@ class TestTheRunsLog:
 
         assert {"member_started", "member_finished", "team_tasks", "member_answered"} <= STRUCTURAL_EVENT_TYPES
         assert "member_event" not in STRUCTURAL_EVENT_TYPES
+
+
+class TestWhatItsSetupSays:
+    """The note under a Team agent's "How members work" says where it works as a team (F1781). It went on saying that a
+    workflow step's members work one at a time after `TestATeamStep` (and, on a worker, a team step's questions in
+    `test_a_team_steps_questions_are_a_list.py`) held that they work side by side."""
+
+    def _notes(self) -> tuple[str, str]:
+        import re
+        from pathlib import Path
+
+        src = (Path(__file__).resolve().parents[3] / "frontend/src/components/team/TeamSetup.tsx").read_text("utf-8")
+        [said] = re.findall(r"\{mode === 'team'\s+\? '([^']+)'\s+: '([^']+)'\}", src)
+        return said
+
+    def test_a_team_works_as_one_in_a_workflow_step_too(self):
+        as_a_team, _ = self._notes()
+        assert as_a_team == ("Works as a team in chat, in your channels and in a workflow’s Agent step. A visitor on "
+                             "your widget talks to the lead alone.")
+
+    def test_one_at_a_time_never_says_it_works_as_a_team(self):
+        _, one_at_a_time = self._notes()
+        assert one_at_a_time.startswith("Works in chat, in your channels and as a workflow’s Agent step.")
+        assert "as a team" not in one_at_a_time

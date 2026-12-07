@@ -2185,6 +2185,9 @@ async def _fail_outside_a_step(run_id: str, reason: str, *, statuses: tuple[str,
     run.status = ending
     run.ended_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     set_run_error(run, reason)
+    # It stopped outside any step, so the engine's end never summed what it spent: it keeps it here (F1775).
+    from core.orchestration.run_spend import write_spent
+    await write_spent(run)
     await restored.checkpoint()
     await settle_descendants(run_id, ending, reason)
     return True

@@ -11049,9 +11049,11 @@ async def check_usage_bars(browser) -> str:
 @check
 async def check_usage_sessions(browser) -> str:
     """Sessions are the runs list's rows (M2g): a row opens in place to its per-turn table, and Load more shows the
-    next 15."""
+    next 15. A session's tokens count the prompt cache's (F1778), so an opened row says how many those were beside
+    its in and out, and the three add up to the row's figure; one with none says in and out alone."""
+    cached = {**_usage_sessions(1)[0], "input_tokens": 400, "output_tokens": 200, "total_tokens": 9000}
     routes = [r for r in _SMOKE_USAGE if r[0] != "**/api/usage/summary"] + [
-        ("**/api/usage/summary", _answer({**USAGE_STUB, "by_session": _usage_sessions(20)})),
+        ("**/api/usage/summary", _answer({**USAGE_STUB, "by_session": [cached, *_usage_sessions(20)[1:]]})),
         ("**/api/usage/logs*", _answer({"logs": []}))]
     ctx, page = await _usage_page(browser, routes)
     try:
@@ -11063,12 +11065,17 @@ async def check_usage_sessions(browser) -> str:
         if await row.get_attribute("aria-expanded") != "true":
             raise AssertionError("the row did not open")
         await page.get_by_text("Per-turn breakdown").first.wait_for(timeout=5_000)
+        await page.get_by_role("button", name="sess_smoke_01").click()
+        await page.get_by_text("Per-turn breakdown").nth(1).wait_for(timeout=5_000)
+        in_out = [" ".join(t.split()) for t in await page.locator("dt:text-is('In / Out') + dd").all_inner_texts()]
+        if in_out != ["400 / 200 · 8.4K cached", "10 / 5"]:
+            raise AssertionError(f"two opened rows say in and out as {in_out}")
         await page.get_by_role("button", name="Load more (5 remaining)").click()
         await page.wait_for_function("() => document.querySelectorAll('[data-usage-session]').length === 20",
                                      timeout=5_000)
     finally:
         await ctx.close()
-    return "15 rows, a row opens to its turns, Load more shows the other 5"
+    return "15 rows, a row opens to its turns and says its cached tokens, Load more shows the other 5"
 
 
 #: Every Settings tab M2g redesigned, and Usage.
@@ -14529,6 +14536,8 @@ async def check_workflowlistunknown(browser) -> str:
         for case, answer in (("held", _answer([], hold=4.0)), ("failed", _answer({"detail": "boom"}, status=500))):
             ctx = await browser.new_context(viewport={"width": WIDE[0], "height": WIDE[1]})
             await ctx.route("**/api/orchestrations/runs?limit=200", answer)
+            # The screen opens on Active runs while one is live or waits on a person, as a run left on the store may.
+            await ctx.route("**/api/orchestrations/runs", _answer([]))
             page = await ctx.new_page()
             try:
                 await page.goto(f"{APP}/workflows", wait_until="domcontentloaded")
@@ -15686,6 +15695,106 @@ async def check_heartbeat(browser) -> str:
     finally:
         await ctx.close()
     return "Every 15 minutes, with when there's work whole beneath it; the drawer waits for work, wakes, 40 a day"
+
+
+_F1783_SCHEDULES = [
+    {"id": f"sch_f1783_{i}", "name": name, "enabled": True, "created_at": _NOW, "target_type": "orchestration",
+     "target_id": "orch_f1783", "description": "Every 15 minutes, only while its board has open cards", "prompt": "go",
+     "schedule_type": "interval", "interval_value": 15, "interval_unit": "minutes", "run_when": "has_work",
+     "wake_on_new_task": True, "next_run_at": _NOW, "last_run_at": _NOW if i else None}
+    for i, name in enumerate(("Harbor order desk", "New Office Onboarding"))]
+
+
+@check
+async def check_schedulenames(browser) -> str:
+    """A schedule's name is read whole at every window width (F1783).
+
+    The table's other columns had fixed widths, so from 1024 to about 1400 px wide the name had what was left: one
+    letter at 1280, with "Schedule" and "Starts" drawn over each other. What it starts, how often, and when it runs next
+    are each on the row once too."""
+    said = []
+    for width in (1024, 1280, 1366, 1440, 1600, PHONE[0]):
+        ctx = await browser.new_context(viewport={"width": width, "height": 800})
+        await ctx.route("**/api/schedules", _answer(_F1783_SCHEDULES))
+        await ctx.route("**/api/orchestrations", _answer([{"id": "orch_f1783", "name": "Smoke desk", "steps": []}]))
+        page = await ctx.new_page()
+        try:
+            await page.goto(f"{APP}/schedules", wait_until="domcontentloaded")
+            await page.locator("[data-schedule-row]").first.wait_for(timeout=30_000)
+            await asyncio.sleep(1.0)
+            found = await page.evaluate("""() => {
+              const seen = (e) => e.getClientRects().length > 0;
+              const rows = [...document.querySelectorAll('[data-schedule-row]')].map((row) => {
+                const name = row.querySelector('[data-row-open]');
+                return { name: name.textContent, whole: name.scrollWidth <= name.clientWidth + 1,
+                         starts: [...row.querySelectorAll('[title="Smoke desk"]')].filter(seen).length,
+                         words: [...row.querySelectorAll('[data-schedule-words]')].filter(seen).length,
+                         out: row.scrollWidth > row.clientWidth + 1 };
+              });
+              const head = [...document.querySelectorAll('[data-schedule-head] > span')].filter((e) => seen(e) && e.textContent);
+              const texts = head.map((e) => { const r = document.createRange(); r.selectNodeContents(e);
+                                              const b = r.getBoundingClientRect(); return [b.left, b.right]; });
+              return { rows, crossed: texts.some((t, i) => i && t[0] < texts[i - 1][1]) };
+            }""")
+            for row in found["rows"]:
+                if not row["whole"]:
+                    raise AssertionError(f"at {width} px the name {row['name']!r} is cut off")
+                if row["starts"] != 1 or row["words"] != 1 or row["out"]:
+                    raise AssertionError(f"at {width} px the row reads {row}")
+            if found["crossed"]:
+                raise AssertionError(f"at {width} px two column headings are drawn over each other")
+            said.append(str(width))
+        finally:
+            await ctx.close()
+    return f"both names whole, each fact once, at {', '.join(said)} px"
+
+
+@check
+async def check_agentsunread(browser) -> str:
+    """A workflow opened before its agents are read is not called broken (F1785): nothing to check, Run now on, and
+    the step says its agent is loading. Once they are read, the step names its agent, and a step whose agent really is
+    gone is still marked and still holds Run now."""
+    orch = {"id": "orch_f1785", "name": "Smoke built flow", "description": "", "trigger": "manual", "entry_step_id": "ask",
+            "steps": [{"id": "ask", "name": "Ask", "type": "agent", "agent_id": "agent_f1785", "output_key": "answer",
+                       "prompt_template": "Say hello", "next_step_id": "end", "position_x": 0, "position_y": 0},
+                      {"id": "end", "name": "End", "type": "end", "position_x": 320, "position_y": 0}]}
+    agent = {"id": "agent_f1785", "name": "Harbor greeter", "type": "conversational", "tools": [], "model": ""}
+    for there in (True, False):
+        answered = asyncio.Event()
+
+        async def agents(route):
+            if route.request.method != "GET":
+                return await route.fallback()
+            await answered.wait()
+            await route.fulfill(status=200, content_type="application/json", body=json.dumps([agent] if there else []))
+
+        ctx = await browser.new_context(viewport={"width": WIDE[0], "height": WIDE[1]})
+        await ctx.route("**/api/orchestrations", _answer([orch]))
+        await ctx.route("**/api/agents", agents)
+        page = await ctx.new_page()
+        try:
+            await page.goto(f"{APP}/workflows?id=orch_f1785", wait_until="domcontentloaded")
+            step = page.locator('.react-flow__node[data-id="ask"]')
+            await step.wait_for(timeout=30_000)
+            await asyncio.sleep(SETTLE)
+            run = page.get_by_role("button", name="Run now", exact=True).first
+            check_it = page.get_by_role("button", name=re.compile("to check"))
+            if await check_it.count() or await run.is_disabled() or "No agent selected" in await step.inner_text():
+                raise AssertionError(f"before the agents are read: {await check_it.count()} to check, Run now "
+                                     f"{'off' if await run.is_disabled() else 'on'}, the step says {await step.inner_text()!r}")
+            answered.set()
+            if there:
+                await step.get_by_text("Harbor greeter").wait_for(timeout=10_000)
+                if await check_it.count() or await run.is_disabled():
+                    raise AssertionError("its agent is there, and the workflow still has something to check")
+            else:
+                await check_it.first.wait_for(timeout=10_000)
+                if not await run.is_disabled():
+                    raise AssertionError("its agent is gone, and Run now is on")
+        finally:
+            answered.set()
+            await ctx.close()
+    return "agents unread: nothing to check, Run now on; read: the step names its agent, and a gone one is still marked"
 
 
 @check

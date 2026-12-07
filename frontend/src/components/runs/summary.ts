@@ -10,6 +10,8 @@
 export type RunSummary = {
     run_id: string;
     orchestration_id: string;
+    /** Its workflow's name, `null` once the workflow is deleted (F1784). */
+    orchestration_name?: string | null;
     status: string;
     started_at?: string | null;
     /** When the run was made: the list's order, and its cursor (F1639). */
@@ -28,6 +30,17 @@ export type RunSummary = {
     /** Why a failed or cancelled run stopped (F257). */
     error?: string | null;
 };
+
+/**
+ * What a run's workflow is called (F1784): the name the page has, else the one the run came with. `null`, which the
+ * screens say as deleted, is only a workflow that is gone, never a list of workflows still being read.
+ */
+export function workflowNameOf(
+    workflow: { name?: string | null } | null | undefined,
+    run: { orchestration_name?: string | null } | null | undefined,
+): string | null {
+    return workflow?.name ?? run?.orchestration_name ?? null;
+}
 
 export const isLiveRun = (run: RunSummary) => run.status === 'running' || run.status === 'paused';
 

@@ -74,6 +74,8 @@ export interface CanvasWorkbenchProps {
     /** Every edit: the canvas's, the name's, the toolbar's. The host records it for undo. */
     onChange: (next: Orchestration) => void;
     agents: any[];
+    /** Whether the host has read its agents; until it has, no step's agent is called missing (F1785). */
+    agentsRead?: boolean;
     /** Workflow id → name, so a Workflow step's card names the workflow it runs (E3). */
     workflowNames?: Record<string, string>;
     /** Retrieve and Ingest are offered only with Knowledge on. */
@@ -191,7 +193,7 @@ function subscribeCoarse(onChange: () => void) {
 }
 
 function Workbench({
-    orchestration, onChange, agents, workflowNames, knowledgeEnabled = false, canRunCode = true, selectedStepId,
+    orchestration, onChange, agents, agentsRead = true, workflowNames, knowledgeEnabled = false, canRunCode = true, selectedStepId,
     onSelectStep,
     renderStep, renderSettings, settingsAtOpen = false, board, stepActions, history, save, onBack, readOnly = false, switcher, menu, onChangeWithAI,
     insetRight = 0, run, runStrip, runDrawer, lastRun, viewport, onViewport, shapeNotes,
@@ -313,6 +315,7 @@ function Workbench({
     const graph = useWorkflowGraph({
         orchestration,
         agents,
+        agentsRead,
         workflowNames,
         selectedStepId,
         onSelectStep,
@@ -421,7 +424,10 @@ function Workbench({
     }, [cardOpen, closeCard]);
 
     // ── Things to check ───────────────────────────────────────────────────
-    const validation = useMemo(() => validateOrchestration(orchestration, agents), [orchestration, agents]);
+    const validation = useMemo(
+        () => validateOrchestration(orchestration, agentsRead ? agents : undefined),
+        [orchestration, agents, agentsRead],
+    );
     const issues: WorkbenchIssue[] = useMemo(() => [
         ...(shapeNotes?.[''] ?? []).map((message) => ({ severity: 'warning' as const, message, stepId: null })),
         ...validation.global.map((i) => ({ ...i, stepId: null })),
