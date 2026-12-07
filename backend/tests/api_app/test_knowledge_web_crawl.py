@@ -1561,8 +1561,11 @@ class TestAPageHiddenUntilItsScriptRuns:
         self._serve("<h1>Boat repair</h1><p>We restore wooden boats.</p>", etag='"v1"')
         read = web._render
         with monkeypatch.context() as before:  # the file an earlier version wrote for it
-            before.setattr(web, "_render", lambda *a: (read(*a)[0], HtmlExtract(
-                markdown="html\n\n\n\nRepairs | Harbor & Pine", title="Repairs | Harbor & Pine", hidden_removed=1)))
+            async def as_before(*a):
+                return (await read(*a))[0], HtmlExtract(
+                    markdown="html\n\n\n\nRepairs | Harbor & Pine", title="Repairs | Harbor & Pine", hidden_removed=1)
+
+            before.setattr(web, "_render", as_before)
             kb = await _kb(on)
             await add(on, kb["id"], f"{site}/repairs", kind="page")
             await drain(jobs)
@@ -1573,3 +1576,95 @@ class TestAPageHiddenUntilItsScriptRuns:
             await drain(jobs)
             assert _Site.hits[-1] == ("/repairs", asked)
             assert "We restore wooden boats." in get_blob_store().get(f"vault/{row.path}")
+
+
+class TestAPageThatWillNotBeRead:
+    """A page is read in the parsing process, with a file's limits on its time and its memory (F1801): anyone can write a
+    page, and read in the server's own process one that never ended could not be stopped. A page that is stopped, or
+    that its parser fails on, says so in plain words, and the rest of the crawl goes on."""
+
+    @pytest.fixture
+    def misbehaving(self, monkeypatch):
+        """`/hangs`, `/grows` and `/breaks` do, in the parsing process; every other page is read for real."""
+        import sys
+        from pathlib import Path
+
+        from core.knowledge.parse import runner
+
+        fake = Path(__file__).resolve().parents[1] / "_fakes" / "knowledge_misbehaving_child.py"
+        monkeypatch.setattr(runner, "CHILD", [sys.executable, str(fake)], raising=False)
+        monkeypatch.setenv("SYNAPSE_KNOWLEDGE_PARSE_TIMEOUT_S", "8")
+        monkeypatch.setenv("SYNAPSE_KNOWLEDGE_PARSE_MEMORY_MB", "300")
+
+    BAD = [("hangs", "parser_timeout", "Parsing took longer than 8 s and was stopped."),
+           ("grows", "parser_memory", "Parsing needed more than 300 MB of memory and was stopped."),
+           ("breaks", "parser_crashed", "The parser stopped unexpectedly")]
+
+    @pytest.mark.parametrize("page, reason, said", BAD)
+    async def test_the_rest_of_the_crawl_goes_on(self, page, reason, said, on, site, jobs, indexer, misbehaving):
+        _Site.pages["/docs/"] = html("Docs home", "Welcome to the docs.", f"/docs/{page}", "/docs/a")
+        _Site.pages[f"/docs/{page}"] = html("Bad", "Never read.")
+        kb = await _kb(on)
+        await add(on, kb["id"], f"{site}/docs/")
+        await drain(jobs)
+        rows = await docs(kb["id"])
+        assert sorted(p.rsplit("/", 1)[-1] for p in rows) == ["a.md", "docs.md"], "a link a crawl found is only counted"
+        [state] = await crawls(on, kb["id"])
+        assert state["status"] == "done" and state["counts"]["failed"] == 1 and state["counts"]["written"] == 2
+        assert state["last_error"].startswith(f"{site}/docs/{page}: {said}"), state["last_error"]
+
+    @pytest.mark.parametrize("page, reason, said", BAD)
+    async def test_a_page_a_person_named_says_why(self, page, reason, said, on, site, jobs, indexer, misbehaving):
+        _Site.pages[f"/{page}"] = html("Bad", "Never read.")
+        kb = await _kb(on)
+        await add(on, kb["id"], f"{site}/{page}", kind="page")
+        [row] = (await docs(kb["id"])).values()
+        assert (row.status, row.status_reason, row.sha256) == ("failed", reason, None)
+        assert row.error.startswith(said), row.error
+
+    async def test_what_was_read_before_is_kept(self, on, site, jobs, indexer, misbehaving, monkeypatch):
+        _Site.pages["/hangs"] = html("Fees", "Hosting is free.")
+        kb = await _kb(on)
+        with monkeypatch.context() as well:
+            import sys
+
+            from core.knowledge.parse import runner
+
+            well.setattr(runner, "CHILD", [sys.executable, "-m", "core.knowledge.parse.child"], raising=False)
+            await add(on, kb["id"], f"{site}/hangs", kind="page")
+            await drain(jobs)
+        _Site.pages["/hangs"] = html("Fees", "Hosting costs more.")
+        await add(on, kb["id"], f"{site}/hangs", kind="page")
+        [row] = (await docs(kb["id"])).values()
+        assert row.status == "indexed" and "Hosting is free." in get_blob_store().get(f"vault/{row.path}")
+        [state] = await crawls(on, kb["id"])
+        assert state["counts"]["failed"] == 1 and state["counts"]["deleted"] == 0
+
+    async def test_the_words_a_browser_rendered_are_read_there_too(self, on, site, jobs, indexer, renderer,
+                                                                   misbehaving, monkeypatch):
+        """The second read, of the page as Chromium rendered it, has the same limits."""
+        from core.knowledge import render
+        from core.knowledge.parse import runner
+
+        _Site.pages["/app"] = (200, {"Content-Type": "text/html"}, b"<html><body><div id=root></div></body></html>")
+        seen = []
+        real = runner.read_page
+
+        async def second_hangs(body, **kw):
+            seen.append(kw["url"])
+            return await real(body, **{**kw, "url": f"{site}/hangs"} if len(seen) == 2 else kw)
+
+        monkeypatch.setattr(runner, "read_page", second_hangs)
+        renderer.answer = lambda url: render.Rendered(html="<p>Words its script wrote.</p>", url=url)
+        kb = await _kb(on)
+        await add(on, kb["id"], f"{site}/app", kind="page")
+        [row] = (await docs(kb["id"])).values()
+        assert len(seen) == 2 and (row.status, row.status_reason) == ("failed", "parser_timeout")
+
+    async def test_a_page_nested_too_deep_to_read_is_one_pages_failure(self, on, site, jobs, indexer):
+        _Site.pages["/docs/"] = html("Docs home", "Welcome to the docs.", "/docs/deep", "/docs/a")
+        _Site.pages["/docs/deep"] = (200, {"Content-Type": "text/html"}, b"<div>" * 5000 + b"<p>Deep.</p>")
+        kb = await _kb(on)
+        await add(on, kb["id"], f"{site}/docs/")
+        [state] = await crawls(on, kb["id"])
+        assert state["status"] == "done" and state["counts"]["written"] == 2, state
