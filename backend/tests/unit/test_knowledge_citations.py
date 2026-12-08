@@ -130,6 +130,7 @@ class TestOtherSurfaces:
         ("Free delivery [K1] and a grinder [K2].", "Free delivery and a grinder."),
         ("Sources: our own roastery [K1].", "Sources: our own roastery."),
         ("Call f(, x) (, y) as written.", "Call f(, x) (, y) as written."),
+        ("Use keys[k1], keys[k2] [K1].", "Use keys[k1], keys[k2]."),
     ])
     def test_labels_come_out_of_an_answer(self, answer, shown):
         assert strip_labels(answer) == shown

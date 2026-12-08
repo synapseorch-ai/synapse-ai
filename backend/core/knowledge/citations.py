@@ -72,16 +72,25 @@ def sanitize(text: str) -> str:
     return _TURN_LINE.sub(r" \1", neutralize(text))
 
 
-_RUN = r"\[K\d{1,3}\](?:[ \t]*[,;]?[ \t]*\[K\d{1,3}\])*"
-_PAREN_RUN = re.compile(rf"[ \t]*\([ \t]*{_RUN}[ \t]*\)")
-_LEADING_RUN = re.compile(rf"(?m)^{_RUN}[ \t]?")
-_INLINE_RUN = re.compile(rf"[ \t]*{_RUN}")
+_RUN = r"\[K\d{1,3}\](?:[ \t]*(?:[,;&]|and\b)?[ \t]*\[K\d{1,3}\])*"
+_MARK = r"[ \t]*[,;:–—-]?[ \t]*"
+#: Each form a label is written in, and what is left. What only led to the label or stood between it and the next word
+#: goes with it: "([K1], Office plans)" read as "(, Office plans)" to a site's visitor (F1823).
+_LABEL_FORMS = tuple((re.compile(pattern, re.M), left) for pattern, left in (
+    (rf"\n*^[ \t]*\**(?i:sources?|references?)\**[ \t]*:\**[ \t]*{_RUN}[ \t]*\.?[ \t]*$", ""),   # a line of nothing else
+    (rf"[ \t]*\([ \t]*(?:(?i:see|sources?|from|ref)\b:?[ \t]*)?{_RUN}[ \t]*\)", ""),              # (see [K1])
+    (rf"(\([^()\n]*?){_MARK}{_RUN}[ \t]*(?=\))", r"\1"),                                        # (Office plans, [K1])
+    (rf"\([ \t]*{_RUN}{_MARK}", "("),                                                           # ([K1], Office plans)
+    (rf"^{_RUN}[ \t]?", ""),
+    (rf"[ \t]*{_RUN}", ""),
+))
 
 
 def strip_labels(text: str) -> str:
     """The answer without its `[K#]` labels, for a surface that cannot show citations."""
-    for pattern in (_PAREN_RUN, _LEADING_RUN, _INLINE_RUN):
-        text = pattern.sub("", text or "")
+    text = text or ""
+    for pattern, left in _LABEL_FORMS:
+        text = pattern.sub(left, text)
     return text
 
 
