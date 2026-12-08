@@ -88,13 +88,44 @@ def issues(plan: O.PlanDraft) -> list[str]:
     return found
 
 
-#: Words that close a card, in one clause: a verb with the card as its object ("closes it", "the ticket is resolved"),
-#: or a card marked as done. A closing line, or closing the deal, closes no card.
-_CLOSES = re.compile(
-    r"(?=.*\b(?:clos(?:e|es|ed)|complet(?:e|es|ed)|finish(?:es|ed)?|resolv(?:e|es|ed))\b)"
-    r"(?=.*\b(?:cards?|tasks?|tickets?|it|them)\b)"
-    r"|\b(?:mark|mov|updat|set|chang)\w*\b.*\b(?:done|complete|completed|closed|finished|resolved|failed)\b",
-    re.I | re.S)
+#: A closing verb acting on the card, or a card marked as done. "Finish it" and "complete the task" are how a plan says
+#: to do the work, and "the complete card" is a whole one, so those close nothing (F1822).
+_CARD = r"(?:cards?|tasks?|tickets?)"
+_NAMED = r"(?:(?!(?:with|for|from|in|on|to|of|by|so|that|about|their|both)\b)[\w'’\"“”-]+\s+){0,4}?"
+_STATE = r"[\"'“‘]?(?:done|closed|completed?|finished|resolved|failed)\b(?!\s+(?:the|an?|its|their|your)\b)"
+_CLOSING = re.compile("|".join((
+    rf"\b(?:clos|resolv)(?:e|es|ing)\s+(?:it\b|them\b|{_NAMED}(?:{_CARD}|one)\b(?!['’]))",
+    r"\bcomplet(?:e|es|ing)\s+(?:it|them)\b",
+    rf"(?<!\bthe )(?<!\ba )(?<!\bits )\b(?:complet(?:e|es|ing)|finish(?:es|ing)?)\s+"
+    rf"(?:{_NAMED}(?:cards?|tickets?)|(?:the\s+|its\s+)?(?:claimed|board)\s+tasks?)\b(?!['’])",
+    rf"\b(?:{_CARD}|it)\s+(?:is|are|gets|be)\s+(?:\w+\s+)?(?:closed|completed|resolved)\b",
+    rf"\b(?:mark|mov|updat|set|chang)\w*\s.*?\b(?:as|to|{_CARD}|it|them|one|status)\s+{_STATE}",
+    rf"\bstatus\W+(?:\w+\W+){{0,2}}?{_STATE}",
+)), re.I)
+#: Before the closing words: told not to, left to something else, or (for work that is waited on) not yet.
+_NOT = re.compile(r"\b(?:never|not|cannot|without|nor)\b|n['’]t\b", re.I)
+_OTHERS = (r"(?:workflow|system|platform|someone\s+else|"
+           r"(?:next|later|last|final|another|separate|other)\s+(?:step|agent))")
+_LEFT_TO = re.compile(rf"\b{_OTHERS}\s+(?:\w+\s+){{0,3}}$", re.I)
+_BY_ITSELF = re.compile(rf"\bautomatically\b|\bby\s+(?:the|an?)?\s*{_OTHERS}\b", re.I)
+_WAITED_ON = re.compile(r"\b(?:once|when|after|until|if|as soon as|while)\b", re.I)
+_WORK_VERB = re.compile(r"(?:complet|finish)|(?:cards?|tasks?|tickets?|it)\s+(?:is|are|gets|be)\b", re.I)
+
+
+def _closing(words: str) -> list[bool]:
+    """Each place the words name closing a card: True where they do it, False where they say not to or leave it to
+    something else. In a list joined by "or", the "never" it starts with holds to its end."""
+    found: list[bool] = []
+    for sentence in re.split(r"[.;\n—–]", re.sub(r"\bstatus\s*[:=]\s*", "status ", words, flags=re.I)):
+        refused = False
+        for c in _clauses(sentence):
+            m = _CLOSING.search(c)
+            before = c[:m.start()] if m else c
+            refused = bool(_NOT.search(before)) or (refused and bool(re.search(r"\bn?or\b", c, re.I)))
+            if not m or (_WORK_VERB.match(m.group()) and _WAITED_ON.search(before)):
+                continue
+            found.append(not (refused or _LEFT_TO.search(before) or _BY_ITSELF.search(c)))
+    return found
 
 
 def on_work(plan: O.PlanDraft) -> bool:
@@ -109,7 +140,7 @@ def left_open(plan: O.PlanDraft) -> list[str]:
     if not on_work(plan):
         return []
     by_id = {s.id: s for s in plan.steps}
-    if any(_CLOSES.search(c) for s in plan.steps if s.type in ("agent", "workflow") for c in _clauses(_step_words(s))):
+    if any(any(_closing(_step_words(s))) for s in plan.steps if s.type in ("agent", "workflow")):
         return []
     tools = _board_tools(plan)
     goes_on = {s.id for s in plan.steps if s.type in ("human", "tool", "agent", "workflow")}
@@ -148,6 +179,28 @@ def board_lines(agent_tools: set[str], board: str, *, on_work: bool = False) -> 
     return " ".join(lines[:1]) + "\n" + " ".join(lines[1:]) if len(lines) > 1 else lines[0]
 
 
+def _not_told_to_leave_it(text: str, plan: O.PlanDraft) -> str:
+    """An agent's instructions without a line that forbids closing the card it claimed (F1822). The writer knows the
+    steps, not the board section that follows, and wrote "Never mark the card as done yourself": the agent kept to that
+    and left its task open. A line that says when ("not until the email is sent") is kept, and so is one about a card
+    it only adds or a board the schedule does not watch."""
+    watched = plan.schedule.says if plan.schedule else ""
+    other = [b.name for b in plan.boards if not _names_a_board(watched, b.name)]
+
+    def forbids(sentence: str) -> bool:
+        said = _closing(sentence)
+        return (bool(said) and not any(said) and not any(_names_a_board(sentence, name) for name in other)
+                and not re.search(r"\b(?:until|before|unless|except|add(?:ed|s)?)\b", sentence, re.I))
+
+    lines = []
+    for line in text.split("\n"):
+        parts = re.split(r"((?<=[.!?])\s+)", line)
+        kept = "".join(p + gap for p, gap in zip(parts[::2], [*parts[1::2], ""]) if not forbids(p))
+        if kept.strip() or not line.strip():
+            lines.append(kept)
+    return "\n".join(lines)
+
+
 def with_board_lines(plan: O.PlanDraft, prompts: dict[str, str]) -> dict[str, str]:
     """Each new agent's instructions, with its board section after them when it has board tools."""
     tools = _board_tools(plan)
@@ -155,6 +208,9 @@ def with_board_lines(plan: O.PlanDraft, prompts: dict[str, str]) -> dict[str, st
     board = (f'the shared boards {listed(names)}; each card goes on one of them, naming the board it belongs on'
              if len(names) > 1 else f'the board "{names[0]}"' if names else "this workflow's own board")
     work = on_work(plan)
+    if work:
+        prompts = {name: _not_told_to_leave_it(text, plan) if "board_update" in tools.get(name, set()) else text
+                   for name, text in prompts.items()}
     return {name: (f"{text.rstrip()}\n\n{board_lines(tools[name], board, on_work=work)}" if tools.get(name) else text)
             for name, text in prompts.items()}
 
