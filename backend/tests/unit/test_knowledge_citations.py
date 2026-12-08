@@ -117,6 +117,19 @@ class TestOtherSurfaces:
         ("See [K2], [K3] for both.", "See for both."),
         ("[K1] Hosting is 1,200.\n- two [K2]\n  - nested [K3]", "Hosting is 1,200.\n- two\n  - nested"),
         ("No labels here.", "No labels here."),
+        # What stood beside a label goes with it (F1823): a visitor read "(, Office plans help page)".
+        ('"two days\' notice" ([K1], Office plans help page).', '"two days\' notice" (Office plans help page).'),
+        ("It costs 36 (Office plans, [K1]).", "It costs 36 (Office plans)."),
+        ("It costs 36 ([K1]: Office plans; [K2]).", "It costs 36 (Office plans)."),
+        ("It costs 36 (see [K1]), weekly (source: [K2] and [K3]).", "It costs 36, weekly."),
+        ("Free in Portugal [K1] and [K2].", "Free in Portugal."),
+        ("It costs 36.\n\nSources: [K1], [K2]", "It costs 36."),
+        ("It costs 36.\n\n**Sources:** [K1]\n\nAnything else?", "It costs 36.\n\nAnything else?"),
+        # Near misses: the writer's own words and marks stay.
+        ("Pause (up to four weeks), or cancel [K1].", "Pause (up to four weeks), or cancel."),
+        ("Free delivery [K1] and a grinder [K2].", "Free delivery and a grinder."),
+        ("Sources: our own roastery [K1].", "Sources: our own roastery."),
+        ("Call f(, x) (, y) as written.", "Call f(, x) (, y) as written."),
     ])
     def test_labels_come_out_of_an_answer(self, answer, shown):
         assert strip_labels(answer) == shown
