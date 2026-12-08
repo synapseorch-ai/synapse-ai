@@ -5,6 +5,9 @@ again when the run ends, and the next check does it all a second time: the same 
 like that goes back to the planner once, and if the next plan still closes nothing, its card says so. An agent of such
 a workflow is told to close the card it claimed, and never one it only added to another board.
 
+Words that only name closing close nothing (F1822): a step told never to close the card, or one that waits for others
+to finish. And an agent told to close its card is not also told by its other instructions to leave it.
+
 Near misses: a step that closes the card, in any of the ways plans say it; a workflow whose agent does the whole job in
 its own turn, where its instructions already say to close the card; and a workflow that runs at a set time.
 """
@@ -64,6 +67,38 @@ class TestNoStepClosesIt:
         assert _open(TAKE, ASK, SEND | {"next": "close"}, _close("Writes a closing line for the customer"))
 
 
+class TestWordsThatCloseNothing:
+    """A plan's words that name closing without doing it (F1822). Read as a step that closes the card, they let a plan
+    through that leaves its task open, and the next check does the whole job a second time."""
+
+    @pytest.mark.parametrize("prompt", [
+        "Never mark the Onboarding card as done yourself — the workflow handles what comes next.",
+        "Never mark the Onboarding task done yourself — that is handled by the workflow.",
+        "Do not close the card.",
+        "Don't update, complete or close the card.",
+        "Leave the card claimed: the workflow closes it after the send.",
+        "Leave it claimed; a later step closes the card.",
+        "The card is closed automatically.",
+    ])
+    def test_a_step_told_not_to_close_it(self, prompt):
+        assert _open(TAKE | {"prompt": f"{TAKE['prompt']} {prompt}"}, ASK, SEND) == ["welcome"]
+
+    @pytest.mark.parametrize("prompt", [
+        "Once both members finish their tasks, add a card to the Deliveries board.",
+        "Once both are done, add the plan as a card on the Deliveries board.",
+        "When they complete the task, return the email.",
+        "Read the complete card before you draft anything.",
+        "Set out the complete order from the card.",
+        "Complete the task described on the card.",
+        "Finish it with a warm line.",
+        "Close the email with a line about the card.",
+        "Read the cards closed this week so the tone matches.",
+        "Resolve any question on the ticket from the Help centre.",
+    ])
+    def test_words_about_other_work(self, prompt):
+        assert _open(TAKE | {"prompt": f"{TAKE['prompt']} {prompt}"}, ASK, SEND) == ["welcome"]
+
+
 class TestNearMisses:
     @pytest.mark.parametrize("does", [
         "Closes the Onboarding board card now that the welcome has been sent",
@@ -72,6 +107,17 @@ class TestNearMisses:
         "Completes the claimed card",
         "Updates the card's status to done",
         "Resolves the ticket it claimed",
+        "Closes the Support board card now that the reply has been sent.",
+        "Marks the Support board card as done after the reply email has been sent.",
+        "Updates the support card to done on the Support board.",
+        "Use board_update to mark the Onboarding card done, with a short result",
+        "Mark the Onboarding card as done with board_update, noting that onboarding is complete.",
+        "Call board_update with status: done and the card's id",
+        "Set the card's status to 'done'",
+        "After the email is sent close the card",
+        "If they did not approve, close the card and say so in its result",
+        "Moves it to Done",
+        "Close the card you claimed, never one you only added",
     ])
     def test_a_later_step_closes_it(self, does):
         assert _open(TAKE, ASK, SEND | {"next": "close"}, _close(does)) == []
@@ -98,6 +144,41 @@ class TestWhatItsAgentIsTold:
         assert "close the card you claimed (board_update)" in told and "never one you only added" in told, told
         # Told to add a card for each thing it does, it would leave its own board open work, and run again for it.
         assert "Add a card for each thing you do" not in told
+
+    def _written(self, text: str, schedule: dict | None = HEARTBEAT, tools: list[str] = TOOLS) -> str:
+        """The writer's instructions as they are saved, before the board section."""
+        draft = _draft(TAKE, ASK, SEND, schedule=schedule)
+        draft["agents"][0]["tools"] = tools
+        draft["boards"] = [{"name": "Onboarding", "yours": True}, {"name": "Deliveries", "yours": True}]
+        told = boards_rule.with_board_lines(O.PlanDraft.model_validate(draft), {"Onboarding lead": text})
+        return told["Onboarding lead"].split("\n\n## Your board")[0]
+
+    @pytest.mark.parametrize("told", [
+        "Never mark the Onboarding card as done yourself — the workflow handles what comes next.",
+        "Never mark the Onboarding task done yourself — that is handled by the workflow.",
+        "Do not close the card.",
+    ])
+    def test_it_is_not_also_told_to_leave_it_open(self, told):
+        """The writer's own line said the opposite of the board section, and the agent followed the writer's (F1822)."""
+        assert self._written(f"You run onboarding.\n\n4. Return the email.\n\n{told} Do not send any email.") == (
+            "You run onboarding.\n\n4. Return the email.\n\nDo not send any email.")
+
+    @pytest.mark.parametrize("told", [
+        "Never mark the Onboarding card done before both team members have finished.",
+        "Do not close the card until the email has been sent.",
+        "Never close a card you only added.",
+        "Never mark the Deliveries card as done.",
+        "Mark the Onboarding card as done with board_update.",
+        "Never add a Deliveries card before both members have finished.",
+    ])
+    def test_every_other_line_is_kept(self, told):
+        text = f"You run onboarding.\n- Read the card.\n{told}  Keep it short.\n"
+        assert self._written(text) == text.rstrip()
+
+    def test_only_where_it_is_told_to_close_one(self):
+        text = "You run onboarding. Do not close the card."
+        assert self._written(text, schedule=None) == text, "a workflow that runs at a set time"
+        assert self._written(text, tools=["board_list", "board_add"]) == text, "an agent that can't close a card"
 
     def test_every_other_workflow_is_told_what_it_was(self):
         told = self._told(None)
