@@ -146,8 +146,13 @@ _NOT_FOUND = re.compile(r"not[ _]found", re.I)
 def model_gone(err: BaseException) -> str | None:
     """The provider's sentence when a failed call says its model is gone; None for any other failure.
 
-    Only a refusal that names a model: a 404 for something else (a file, an assistant) is not this."""
+    Only a refusal that names a model: a 404 for something else (a file, an assistant) is not this. Nor is the
+    platform's own gateway saying it withdrew a model from its catalogue (F1767): a person picks the replacement."""
+    from core.model_failures import GATEWAY_REFUSED, WITHDRAWN
+
     text = str(getattr(err, "detail", None) or err or "")
+    if GATEWAY_REFUSED in text and WITHDRAWN in text:
+        return None
     status = getattr(err, "status", None)
     if status is None and (said := re.search(r"\b(400|404)\b", text)):
         status = int(said.group(1))  # an adapter that writes its status into its words only

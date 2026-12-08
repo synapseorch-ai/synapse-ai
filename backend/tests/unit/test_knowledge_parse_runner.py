@@ -101,6 +101,37 @@ class TestACutIsNeverSilent:
         assert {p.pid for p in psutil.Process().children(recursive=True)} - before == set()
 
 
+class TestAWebPage:
+    """A crawl's page is read by the same child, under the same limits (F1801), and comes back as it was read."""
+
+    PAGES = {
+        "words and links": (b"<html><head><title>Boats &amp; piers</title><link rel=canonical href=/b></head><body>"
+                            b"<a href=/pier#x>Pier</a><a href=mailto:a@example.com>Mail</a><h1>Boats</h1>"
+                            b"<p>Two <b>oak</b> boats.</p><p style='display:none'>Away.</p><!-- note --></body></html>",
+                            "text/html; charset=utf-8", None),
+        "another charset": ("<p>Caf\u00e9 \u2013 no\u00ebl</p>".encode("cp1252"), "text/html; charset=windows-1252", None),
+        "odd characters": (b"<p>\xff\xfe &#xD800; &#0; \xf0\x9f\x9a\xa4 \x0b</p>", "text/html", None),
+        "not to be indexed": (b"<meta name=robots content=nofollow><a href=/x>x</a><p>Words.", None, "noindex"),
+        "xhtml": (b"<html><body><p><![CDATA[Words kept.]]></p></body></html>", "application/xhtml+xml", None),
+        "nothing": (b"", None, None),
+    }
+
+    @pytest.mark.parametrize("name", PAGES)
+    async def test_it_reads_the_same_as_in_this_process(self, name):
+        from core.knowledge.parse import page
+        from core.knowledge.parse.runner import read_page
+
+        body, content_type, robots = self.PAGES[name]
+        about = dict(content_type=content_type, url="https://example.com/a/", header_robots=robots)
+        assert await read_page(body, **about) == page.read(body, **about)
+
+    def test_its_time_is_a_files_and_never_more_than_a_crawls_turn_has_left(self, monkeypatch):
+        monkeypatch.delenv("SYNAPSE_KNOWLEDGE_PARSE_TIMEOUT_S", raising=False)
+        assert limits.page_timeout_s() == limits.PAGE_MAX_S < limits.parse_timeout_s()
+        monkeypatch.setenv("SYNAPSE_KNOWLEDGE_PARSE_TIMEOUT_S", "30")
+        assert limits.page_timeout_s() == 30
+
+
 class TestTheEnvironmentHoldsNoSecret:
     def test_only_allowlisted_names_reach_the_child(self, monkeypatch):
         for name in ("DATABASE_URL", "REDIS_URL", "MODEL_GATEWAY_SIGNING_KEY", "AWS_SECRET_ACCESS_KEY",

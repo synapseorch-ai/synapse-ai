@@ -1,5 +1,5 @@
 {
- "commit": "8254ce6706dc683207f6fd30f3ccee0ff4caf31d",
+ "commit": "be4592bbce6654c400aaf1de635efc4789f5cb6c",
  "pages": [
   {
    "description": "AI automation without the surprises. Describe a recurring job in plain words, and get a workflow you can read, that runs the same way every time and checks with you before anything goes out.",
@@ -2089,12 +2089,12 @@
     },
     {
      "anchor": "the-setup-questions",
-     "excerpt": "On first entry, owners and admins are asked a few questions about what the organisation does, whether you have keys for an AI provider, and which two models to use. Each one can be skipped, and they exist to set the workspace up and suggest starting workflows worth having rather than to profile you. See Templates and setup.",
+     "excerpt": "After the workspace's first run, owners and admins are asked a few questions about what the organisation does, whether you have keys for an AI provider, and which two models to use. Each one can be skipped, and they exist to set the workspace up and suggest starting workflows worth having rather than to profile you. See Templates and setup.",
      "heading": "The setup questions"
     },
     {
      "anchor": "your-first-run",
-     "excerpt": "1. Pick a model. The setup questions ask for your two models. Platform models work straight away on the plan's $2.00 monthly model allowance — see Models and the wallet — or an admin adds your own provider key under Settings → Models. 2. Open a template, or describe what you want. Synapse AI turns a description into a working workflow, and tells you what it built. 3. Run it. Run asks what the run…",
+     "excerpt": "The quickest is on Home: press one of its four examples to watch a real run on made-up data. For work of your own: 1. Pick a model. A new workspace starts on Claude Sonnet 4.6. Platform models work straight away on the plan's $2.00 monthly model allowance — see Models and the wallet — or an admin adds your own provider key under Settings → Models. 2. Open a template, or describe what you want.…",
      "heading": "Your first run"
     },
     {
@@ -2376,18 +2376,23 @@
    "title": "Security and Data Handling"
   },
   {
-   "description": "A few questions on first entry, and a set of working workflows chosen to match the answers.",
+   "description": "Four examples to run first, then a few questions and a set of working workflows chosen to match the answers.",
    "edition": "cloud",
    "kind": "guide",
    "sections": [
     {
      "anchor": "",
-     "excerpt": "A blank workspace is a bad first experience. When you first enter a new organisation, SynapseOrch Cloud asks a short set of questions and uses the answers to offer workflows worth starting from.",
+     "excerpt": "A blank workspace is a bad first experience. A new one opens with examples you can run in one press. After your first run, SynapseOrch Cloud asks a short set of questions and uses the answers to offer workflows worth starting from.",
      "heading": ""
     },
     {
+     "anchor": "see-it-work",
+     "excerpt": "Until a run has finished in the workspace, Home shows four examples: Answer a customer, Check an invoice, Turn notes into tasks and Sum up feedback. One press starts a real run on made-up text, and shows its steps, its result and what it cost. Nothing is sent. The line under the examples says about how much model credit each one uses. All four are one workflow, Office helper. It stays under…",
+     "heading": "See it work"
+    },
+    {
      "anchor": "the-questions",
-     "excerpt": "The first one forks: Who is this workspace for? A business or team, or just you. - A business or team — then the industry, how big the company is and your role. - Just me — then what you do. Then, for both: Which tools do you already use?, the two model questions below, and What do you want to automate first? Every question can be skipped: Skip, or Continue with nothing picked where you can…",
+     "excerpt": "Owners and admins are asked after the first run. A bar offers the questions on the next page you open, and they open by themselves in your next browser session. To answer sooner, press Answer a few questions on Home. The first one forks: Who is this workspace for? A business or team, or just you. - A business or team — then the industry, how big the company is and your role. - Just me — then what…",
      "heading": "The questions"
     },
     {
@@ -2407,7 +2412,7 @@
     },
     {
      "anchor": "getting-started-on-home",
-     "excerpt": "A new workspace's Home leads with Getting started, a path that ticks itself as you go: 1. Connect a model — done from the start on Cloud, since SynapseOrch's models need no key. 2. Build a workflow — from a template, or with Synapse AI. 3. Run it once. 4. Answer its first question — the approval or the human step it asks. 5. Let it run on its own — a schedule, a channel or the widget. 6. Connect…",
+     "excerpt": "A new workspace's Home has Getting started below the examples, a path that ticks itself as you go: 1. Connect a model — done from the start on Cloud, since SynapseOrch's models need no key. 2. Build a workflow — from a template, or with Synapse AI. 3. Run it once. 4. Answer its first question — the approval or the human step it asks. 5. Let it run on its own — a schedule, a channel or the widget.…",
      "heading": "Getting started on Home"
     },
     {
@@ -3152,8 +3157,13 @@
     },
     {
      "anchor": "using-claude-gpt-or-another-hosted-model",
-     "excerpt": "1. Click the provider's card — Anthropic Claude, OpenAI, Google Gemini, xAI Grok or DeepSeek — paste your API key and click the card's Save 2. Set Default model — e.g. claude-opus-5 or gpt-4o 3. Click Save changes See Cloud Providers and Local Providers for every option. The screens, step by step: Install on your computer, in the Guides. ---",
+     "excerpt": "1. Click the provider's card — Anthropic Claude, OpenAI, Google Gemini, xAI Grok or DeepSeek — paste your API key and click the card's Save 2. Set Default model — e.g. claude-opus-5 or gpt-4o 3. Click Save changes See Cloud Providers and Local Providers for every option. The screens, step by step: Install on your computer, in the Guides.",
      "heading": "Using Claude, GPT or another hosted model"
+    },
+    {
+     "anchor": "see-it-work",
+     "excerpt": "Until a run has finished, Home shows four examples: Answer a customer, Check an invoice, Turn notes into tasks and Sum up feedback. One press starts a real run on made-up text with your own model, and shows its steps, its result and what it cost. Nothing is sent. All four are one workflow, Office helper, which stays in Workflows. ---",
+     "heading": "See it work"
     },
     {
      "anchor": "step-2--create-an-agent",
@@ -3186,7 +3196,7 @@
     },
     {
      "anchor": "1-create-your-organisation",
-     "excerpt": "On first sign-in you create an organisation and become its owner. Answer the setup questions or skip them — they only choose which templates are recommended next.",
+     "excerpt": "On first sign-in you create an organisation and become its owner. Home then shows four examples: press one to watch a real run on made-up data. The setup questions come after your first run; answer them or skip them.",
      "heading": "1. Create your organisation"
     },
     {

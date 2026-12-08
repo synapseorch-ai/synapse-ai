@@ -3327,6 +3327,135 @@ async def check_canvasfit(browser) -> str:
 
 
 @check
+async def check_canvasrefit(browser) -> str:
+    """The canvas fits its workflow again when the space it has changes, until the person moves the view (F1811).
+
+    A workflow opened while Synapse AI's panel was open was fitted into what the panel left, and stayed that small, in
+    the top left corner, after the panel closed. The view the canvas chose itself now follows its space: the panel
+    closing or opening, the window's size. Once the person has panned, zoomed or moved a step, nothing moves it for
+    them, and a step's card opening only slides it.
+    """
+    stamp = int(time.time())
+    a, b = f"orch_uismoke_refa_{stamp}", f"orch_uismoke_refb_{stamp}"
+    for oid, name in ((a, "ui-smoke refit A"), (b, "ui-smoke refit B")):
+        built = laid_out_orchestration(oid, 6)
+        for i, step in enumerate(built["steps"]):  # As Synapse AI places the steps it builds.
+            step.update(position_x=-600 + 260 * i, position_y=(0, -180, 0, 180)[i % 4])
+        api("/api/orchestrations", "POST", {**built, "name": name})
+    ctx = await browser.new_context(viewport={"width": WIDE[0], "height": WIDE[1]})
+    await ctx.route("**/api/builder/conversation", _answer({"conversation": None}))
+    page = await ctx.new_page()
+    problems: list[str] = []
+
+    async def at() -> tuple[float, float, float]:
+        await asyncio.sleep(0.9)
+        return tuple(await page.evaluate("""() => {
+            const m = new DOMMatrix(getComputedStyle(document.querySelector('.react-flow__viewport')).transform);
+            return [m.e, m.f, m.a];
+        }"""))
+
+    def same(one, two) -> bool:
+        return abs(one[0] - two[0]) < 2 and abs(one[1] - two[1]) < 2 and abs(one[2] - two[2]) < 0.005
+
+    async def fitted(when: str) -> tuple[float, float, float]:
+        """The view now, which has to be the one Fit view gives."""
+        now = await at()
+        await page.get_by_role("button", name="Fit view").click()
+        want = await at()
+        if not same(now, want):
+            problems.append(f"{when}: it stands at {now[2]:.0%}, and Fit view gives {want[2]:.0%}")
+        return want
+
+    async def panel(show: bool) -> None:
+        if show:
+            await page.locator("main").get_by_role("button", name="Change with AI").first.click()
+            await page.get_by_test_id("assistant-panel").wait_for(timeout=15_000)
+        else:
+            await page.get_by_role("button", name="Close Synapse AI").click()
+
+    async def size(width: int, height: int) -> None:
+        await page.set_viewport_size({"width": width, "height": height})
+
+    try:
+        await page.goto(f"{APP}/workflows?id={a}", wait_until="domcontentloaded")
+        await _wf_canvas(page)
+        await panel(True)
+        beside = await fitted("the panel opened")
+        await _wf_open_from_picker(page, "ui-smoke refit B")
+        await _wf_canvas(page)
+        await fitted("opened beside the panel")
+        await panel(False)
+        whole = await fitted("the panel closed")
+        if whole[2] < beside[2] * 1.3:
+            problems.append(f"the panel took no room ({beside[2]:.0%} beside it, {whole[2]:.0%} without): this proves nothing")
+
+        # The other tab was left beside the panel, at the size the canvas chose: it comes back fitted.
+        await _wf_strip(page).get_by_role("tab", name=re.compile("refit A")).click()
+        await _wf_canvas(page)
+        await fitted("a tab nobody moved, back after the panel closed")
+        await size(1280, 800)
+        small = await fitted("a smaller window")
+
+        await page.locator(".react-flow__node").nth(2).click()
+        card = await at()
+        if abs(card[2] - small[2]) > 0.005:
+            problems.append(f"a step's card opening changed the zoom from {small[2]:.0%} to {card[2]:.0%}")
+        await page.keyboard.press("Escape")
+
+        async def holds(what: str) -> None:
+            """The person did `what`: the window and the panel leave the view alone."""
+            mine = await at()
+            await size(*WIDE)
+            if not same(mine, await at()):
+                problems.append(f"after {what}, a wider window moved the view")
+            await panel(True)
+            if not same(mine, await at()):
+                problems.append(f"after {what}, the panel opening moved the view")
+            await panel(False)
+            if not same(mine, await at()):
+                problems.append(f"after {what}, the panel closing moved the view")
+            await size(1280, 800)
+            await at()
+            await page.get_by_role("button", name="Fit view").click()
+            await at()
+
+        async def drag(x: float, y: float) -> None:
+            await page.mouse.move(x, y)
+            await page.mouse.down()
+            await page.mouse.move(x + 60, y + 48, steps=6)
+            await page.mouse.up()
+
+        await page.get_by_role("button", name="Zoom in").first.click()
+        await holds("Zoom in")
+        await drag(300, 640)
+        await holds("a pan")
+        await page.mouse.move(300, 640)
+        await page.mouse.wheel(0, -240)
+        await holds("the wheel")
+        await page.get_by_role("button", name="Minimap", exact=True).click()
+        small_map = await page.locator(".react-flow__minimap").bounding_box()
+        await drag(small_map["x"] + 60, small_map["y"] + 40)
+        await page.get_by_role("button", name="Minimap", exact=True).click()
+        await holds("a drag on the minimap")
+        step = await page.locator(".react-flow__node").nth(1).bounding_box()
+        await drag(step["x"] + step["width"] / 2, step["y"] + step["height"] / 2)
+        await page.keyboard.press("Escape")
+        await holds("moving a step")
+        # A click on the empty canvas is not a move.
+        await page.mouse.click(300, 640)
+        await size(*WIDE)
+        await fitted("a click on the empty canvas, then a wider window")
+    finally:
+        await ctx.close()
+        drop_fixture(a)
+        drop_fixture(b)
+    if problems:
+        raise AssertionError("; ".join(problems))
+    return (f"six steps at {beside[2]:.0%} beside the panel and {whole[2]:.0%} once it closes; a zoom, a pan, the wheel, "
+            "the minimap or a moved step keeps the view where the person put it")
+
+
+@check
 async def check_palettelink(browser) -> str:
     """A step added from the step list follows the step that is selected.
 
@@ -12010,6 +12139,7 @@ async def check_tour(browser) -> str:
     section's tabs.
     """
     ctx = await browser.fresh_context(viewport={"width": WIDE[0], "height": WIDE[1]})
+    await _finished_run(ctx)
     page = await ctx.new_page()
     try:
         await page.goto(f"{APP}/dashboard", wait_until="domcontentloaded")
@@ -12053,6 +12183,7 @@ async def check_tourhomeonly(browser) -> str:
     """
     bad: list[str] = []
     ctx = await browser.fresh_context(viewport={"width": WIDE[0], "height": WIDE[1]})
+    await _finished_run(ctx)
     page = await ctx.new_page()
     popover = page.locator(TOUR_POPOVER)
     try:
@@ -12074,6 +12205,7 @@ async def check_tourhomeonly(browser) -> str:
         await ctx.close()
 
     ctx = await browser.fresh_context(viewport={"width": WIDE[0], "height": WIDE[1]})
+    await _finished_run(ctx)
     page = await ctx.new_page()
     popover = page.locator(TOUR_POPOVER)
     try:
@@ -12118,7 +12250,7 @@ async def check_firsttour(browser) -> str:
     still to open or is open; Escape closes the step and Home's tour follows; a reload shows neither.
     """
     state = {"closed": False, "posts": []}
-    ctx, page = await _firstrun_page(browser, "/dashboard", state, fresh=True, late=3)
+    ctx, page = await _firstrun_page(browser, "/dashboard", state, fresh=True, late=3, finished=True)
     popover = page.locator(TOUR_POPOVER)
     dialog = page.get_by_test_id("model-setup")
     bad: list[str] = []
@@ -12150,6 +12282,161 @@ async def check_firsttour(browser) -> str:
     if bad:
         raise AssertionError("; ".join(bad))
     return "no tour while the model step is to open or open; the page's tour once after it closes; a reload shows neither"
+
+
+async def _finished_run(ctx) -> None:
+    """A workspace where a run has finished: Home's tour waits for one (F1800)."""
+    await ctx.route(re.compile(r".*/api/orchestrations/runs(\?.*)?$"),
+                    _answer([_m2b_summary(next(r for r in _M2B_RUNS.values() if r["status"] == "completed"))]))
+
+
+@check
+async def check_firstminute(browser) -> str:
+    """A new person's first minute is an example that runs, with nothing in front of it (F1800).
+
+    A fresh phone browser on a workspace where nothing has run: no tour opens, and the box and every example are on
+    the first screen, with the developer buttons below Getting started. One press makes the Office helper, starts a
+    run and shows its result in place with what it cost; a second example runs the same workflow, never another copy.
+    The result stays up with no tour over it, and an example left with Back before its run starts stays left. The next
+    visit has no examples, and then Home's tour opens.
+    With no model the examples cannot be pressed, and say to connect one; one pressed before that is known waits, then
+    says so, and runs nothing."""
+    runs: dict[str, dict] = {}
+    made: list[dict] = []
+    started: list[str] = []
+    done = next(r for r in _M2B_RUNS.values() if r["status"] == "completed")
+
+    async def workflows(route):
+        if route.request.method == "POST":
+            made.append(json.loads(route.request.post_data or "{}"))
+            return await route.fulfill(status=200, content_type="application/json", body=json.dumps(made[-1]))
+        await route.fulfill(status=200, content_type="application/json", body=json.dumps(made))
+
+    slow = asyncio.Event()
+
+    async def start(route):
+        if slow.is_set():
+            await asyncio.sleep(2)
+        rid = f"run_example_{len(started)}"
+        started.append(json.loads(route.request.post_data or "{}").get("message", ""))
+        runs[rid] = {**done, "run_id": rid, "orchestration_id": "example_office_helper", "total_cost_usd": 0.0123,
+                     "shared_state": {"user_input": started[-1], "result": f"The smoke result {len(started)}"},
+                     "step_history": [{"step_id": "reply", "step_name": "Write the reply", "step_type": "llm",
+                                       "status": "completed", "output_key": "result"}]}
+        await route.fulfill(status=200, content_type="text/event-stream", body="data: " + json.dumps(
+            {"type": "orchestration_start", "run_id": rid}) + "\n\ndata: {\"type\": \"done\"}\n\n")
+
+    async def one_run(route):
+        rid = urllib.parse.urlsplit(route.request.url).path.rsplit("/", 1)[-1]
+        await route.fulfill(status=200, content_type="application/json", body=json.dumps(runs[rid]))
+
+    async def run_list(route):
+        await route.fulfill(status=200, content_type="application/json",
+                            body=json.dumps([_m2b_summary(r) for r in runs.values()]))
+
+    async def helper(route):
+        await route.fulfill(status=200 if made else 404, content_type="application/json",
+                            body=json.dumps(made[0] if made else {"detail": "Workflow not found"}))
+
+    async def opened(ready: bool, fresh: bool, models=None):
+        ctx = await (browser.fresh_context if fresh else browser.new_context)(viewport={"width": 390, "height": 844})
+        await ctx.route(re.compile(r".*/api/orchestrations(\?.*)?$"), workflows)
+        await ctx.route(re.compile(r".*/api/orchestrations/runs(\?.*)?$"), run_list)
+        await ctx.route(re.compile(r".*/api/orchestrations/runs/run_example_\d+(\?.*)?$"), one_run)
+        await ctx.route("**/api/orchestrations/example_office_helper", helper)
+        await ctx.route("**/api/orchestrations/example_office_helper/run", start)
+        await ctx.route("**/api/onboarding/models", models or _answer(
+            {"model": "smoke-model", "ready": ready, "problem": None if ready else _FIRSTRUN_PROBLEM, "closed": True}))
+        page = await ctx.new_page()
+        await page.goto(f"{APP}/dashboard", wait_until="domcontentloaded")
+        await page.locator("main h1").first.wait_for(timeout=30_000)
+        return ctx, page
+
+    bad: list[str] = []
+    ctx, page = await opened(ready=True, fresh=True)
+    popover = page.locator(TOUR_POPOVER)
+    try:
+        rows = page.get_by_test_id("example")
+        await rows.first.wait_for(timeout=15_000)
+        await asyncio.sleep(SETTLE + 3)
+        if await popover.is_visible():
+            bad.append("the tour opened before anything had run")
+        count = await rows.count()
+        last = await rows.last.bounding_box()
+        box = await page.locator("#home-ask").bounding_box()
+        if count != 4 or not box or not last or last["y"] + last["height"] > 844:
+            bad.append(f"{count} examples, the box at {box}, the last example at {last}: not all on the first screen")
+        connect = await page.locator("[data-tour=home-connect]").first.bounding_box()
+        start_box = await page.locator("[data-tour=home-start]").first.bounding_box()
+        if connect and start_box and connect["y"] < start_box["y"]:
+            bad.append("the developer buttons are above Getting started")
+        await rows.first.click()
+        await page.get_by_text("The smoke result 1").wait_for(timeout=15_000)
+        panel = page.get_by_test_id("example-run")
+        if "$0.012" not in await panel.inner_text():
+            bad.append(f"the run's cost is not said: {await panel.inner_text()!r}")
+        await page.get_by_role("button", name="Try another").click()
+        await rows.nth(1).click()
+        await page.get_by_text("The smoke result 2").wait_for(timeout=15_000)
+        if len(made) != 1 or len(started) != 2 or started[0] == started[1]:
+            bad.append(f"two examples made {len(made)} workflows and started {len(started)} runs")
+        await asyncio.sleep(SETTLE + 3)
+        if await popover.is_visible():
+            bad.append("the tour opened over the result")
+        await page.get_by_role("button", name="Try another").click()
+        slow.set()
+        await rows.nth(2).click()
+        await page.get_by_test_id("example-run").get_by_role("button", name="Back").click()
+        await asyncio.sleep(4)
+        if len(started) != 3 or not await rows.first.is_visible():
+            bad.append("an example left with Back came up again when its run started")
+        await page.reload(wait_until="domcontentloaded")
+        try:
+            await popover.wait_for(state="visible", timeout=30_000)
+        except Exception:
+            bad.append("Home's tour did not open on the visit after a finished run")
+        if await rows.count():
+            bad.append("the examples are still up after a finished run")
+    finally:
+        await ctx.close()
+
+    runs.clear()
+    made.clear()
+    started.clear()
+    ctx, page = await opened(ready=False, fresh=False)
+    try:
+        box = page.get_by_test_id("examples")
+        await box.wait_for(timeout=15_000)
+        await box.get_by_text("Connect a model first").wait_for(timeout=15_000)
+        if not await page.get_by_test_id("example").first.is_disabled():
+            bad.append("with no model an example can be pressed")
+        await box.get_by_role("button", name="Connect a model").click()
+        await page.get_by_test_id("model-setup").wait_for(timeout=10_000)
+    finally:
+        await ctx.close()
+
+    late = asyncio.Event()
+
+    async def not_yet(route):
+        await late.wait()
+        await route.fulfill(status=200, content_type="application/json", body=json.dumps(
+            {"model": "smoke-model", "ready": False, "problem": _FIRSTRUN_PROBLEM, "closed": True}))
+
+    ctx, page = await opened(ready=False, fresh=False, models=not_yet)
+    try:
+        await page.get_by_test_id("example").first.click(timeout=15_000)
+        await asyncio.sleep(1)
+        late.set()
+        await page.get_by_test_id("example-run").get_by_text("Connect a model first").wait_for(timeout=15_000)
+        if started or made:
+            bad.append("an example pressed before the model check answered ran with no model")
+    finally:
+        late.set()
+        await ctx.close()
+    if bad:
+        raise AssertionError("; ".join(bad))
+    return ("a phone's first screen has the box and four examples and no tour; a press runs one and shows its result "
+            "and cost; two make one workflow; the tour comes on the next visit; no model says so")
 
 
 async def _open_help(page, how: str = "click"):
@@ -13797,7 +14084,7 @@ async def check_homestart(browser) -> str:
         if await page.locator("#home-needs-you").count():
             bad.append("Needs you shows above a fresh path with nothing waiting")
         line = (await page.locator("main header p").first.inner_text()).strip()
-        if line != "Let’s get your first workflow running. It takes about ten minutes.":
+        if line != "Try an example, or say what you need.":
             bad.append(f"the status line reads {line!r}")
         await page.get_by_label("Or describe what you want to automate").fill("Every Friday, sum up the week's invoices")
         await path.get_by_role("button", name="Build with AI").last.click()
@@ -15896,7 +16183,7 @@ _FIRSTRUN_MODELS = {"providers": {
 
 async def _firstrun_page(browser, path: str, state: dict, theme: str | None = None, width=WIDE,
                          fresh: bool = False, late: float = 0, new_workspace: bool = False, models: dict | None = None,
-                         settings_over: dict | None = None):
+                         settings_over: dict | None = None, finished: bool = False):
     """A page over a stubbed install whose model cannot answer (ONB2): `state["closed"]` is the setting,
     `state["posts"]` every settings write. `fresh` is a browser that has seen no tour (`firsttour`); `late` holds the
     readiness answer back that many seconds while the step is still to open, as a slow backend would.
@@ -15904,6 +16191,8 @@ async def _firstrun_page(browser, path: str, state: dict, theme: str | None = No
     Home folds its start path to one line by design (aef50120), so the step's own button is not drawn (F1422)."""
     opener = browser.fresh_context if fresh else browser.new_context
     ctx = await opener(viewport={"width": width[0], "height": width[1]})
+    if finished:
+        await _finished_run(ctx)
     if new_workspace:
         await ctx.route(re.compile(r".*/api/orchestrations(\?.*)?$"), _answer([]))
         await ctx.route(re.compile(r".*/api/orchestrations/runs(\?.*)?$"), _answer([]))
@@ -15983,7 +16272,7 @@ async def check_firstrun(browser) -> str:
             bad.append(f"Done saved {state['posts'][-1:]}")
 
         # Opened again by Home's step; Escape closes it.
-        await page.get_by_role("button", name="Connect a model").click()
+        await page.get_by_label("Getting started").get_by_role("button", name="Connect a model").click()
         await dialog.wait_for(timeout=5_000)
         await page.keyboard.press("Escape")
         await dialog.wait_for(state="hidden", timeout=5_000)
@@ -23397,11 +23686,12 @@ async def check_wftabsview(browser) -> str:
         await _wf_canvas(page)
         fitted_a = await page.evaluate(VIEWPORT)
         for _ in range(3):
-            await page.get_by_role("button", name="Zoom in").first.click()
+            await page.get_by_role("button", name="Zoom out").first.click()
             await asyncio.sleep(0.3)
-        await page.mouse.move(700, 500)
+        # Below the steps: a drag that starts on one moves the step, not the view.
+        await page.mouse.move(700, 720)
         await page.mouse.down()
-        await page.mouse.move(560, 430, steps=6)
+        await page.mouse.move(560, 650, steps=6)
         await page.mouse.up()
         await asyncio.sleep(0.6)
         moved_a = await page.evaluate(VIEWPORT)

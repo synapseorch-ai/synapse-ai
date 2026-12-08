@@ -70,11 +70,14 @@ const counted = (n: number) => (n < SMALL.length ? SMALL[n] : String(n));
  * Home's one status line, under the greeting: what needs the reader, then how
  * the rest of the week went.
  */
-export function statusLine({ waiting, runs, failed, starting = false }: {
+export function statusLine({ waiting, runs, failed, starting = false, examples = false }: {
     waiting: number; runs: number; failed: number;
     /** A new workspace on its first-workflow path. */
     starting?: boolean;
+    /** The examples are up (F1800): they take seconds, so the path's ten minutes are not the first thing said. */
+    examples?: boolean;
 }): string {
+    if (examples && waiting === 0 && runs === 0) return 'Try an example, or say what you need.';
     if (starting && waiting === 0 && runs === 0) return 'Let’s get your first workflow running. It takes about ten minutes.';
     const first = waiting === 0
         ? 'Nothing needs you.'

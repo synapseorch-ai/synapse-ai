@@ -38,8 +38,9 @@ deletes nothing.
 
 **Refusals and failures are documents** for URLs a person named (a `page`
 source, a `site`'s start URL): `blocked` (`robots_disallowed`,
-`egress_blocked`), `failed` (`fetch_failed`) or `skipped`, with a report whose
-`fetch` stage says why. Such a row never had a file (`sha256` is null), so
+`egress_blocked`), `failed` (`fetch_failed`, or a `parser_…` reason for a page
+its parser was stopped on) or `skipped`, with a report whose `fetch` stage says
+why. Such a row never had a file (`sha256` is null), so
 reconcile keeps it (`sync`); queued again — by Retry, or a restart — its ingest
 job fetches the page (`fetch_document`). Links a crawl found and could not
 fetch are only counted.
@@ -99,6 +100,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from core.knowledge.api_models import CrawlAccepted, UrlIngestRequest, WebCrawlState
     from core.knowledge.fetch import Fetcher, PageLinks
     from core.knowledge.kb_settings import KnowledgeBase, WebSource
+    from core.knowledge.parse.limits import ParserFailed
     from core.store.models import KnowledgeDocumentDB
 
 _log = get_logger(__name__)
@@ -317,14 +319,12 @@ async def _kept_as_its_title(row: KnowledgeDocumentDB) -> bool:
     return first == ["html"] or first[:2] in (["html", "public"], ["html", "system"])
 
 
-def _render(body: bytes, content_type: str | None, url: str, header_robots: str | None):
-    """(links, extract) for an HTML answer: read twice — for the crawl, then for the content."""
-    from core.knowledge.fetch import decode_html, page_links
-    from core.knowledge.parse.html import html_to_markdown
+async def _render(body: bytes, content_type: str | None, url: str, header_robots: str | None):
+    """(links, extract) for an HTML answer, read in the parsing process with its limits (F1801): anyone can write a
+    page, and a thread of this process that a page kept busy could not be stopped. Raises `ParserFailed`."""
+    from core.knowledge.parse import runner
 
-    text = decode_html(body, content_type)
-    return (page_links(text, url, header_robots=header_robots),
-            html_to_markdown(text, url=url, xml="xhtml" in (content_type or "").lower()))
+    return await runner.read_page(body, content_type=content_type, url=url, header_robots=header_robots)
 
 
 # ── state (engine `collections`, one row per source) ──────────────────────────
@@ -1363,6 +1363,7 @@ async def _page(c: _Crawl, url: str, *, links_needed: bool) -> PageLinks | None:
     from core.knowledge.fetch import (
         HTML_MAX_BYTES, HTML_TYPES, RobotsDisallowed, RobotsUnreachable, media_type, validator_of,
     )
+    from core.knowledge.parse.limits import ParserFailed
 
     await _check(c)
     named = url in c.named
@@ -1462,8 +1463,12 @@ async def _page(c: _Crawl, url: str, *, links_needed: bool) -> PageLinks | None:
             if held is None and named:
                 await _outcome(c, url, "skipped", "over_size_cap", "The page is larger than the 5 MB read for a page.")
             return None
-        links, extract = await asyncio.to_thread(_render, got.body, got.headers.get("content-type"), final,
-                                                 got.headers.get("x-robots-tag"))
+        try:
+            links, extract = await _render(got.body, got.headers.get("content-type"), final,
+                                           got.headers.get("x-robots-tag"))
+        except ParserFailed as exc:
+            await _unread(c, url, held, exc)
+            return None
         if links.canonical and links.canonical != final and _same_host(final, links.canonical):
             try:
                 canonical = normalize_url(links.canonical)
@@ -1491,9 +1496,13 @@ async def _page(c: _Crawl, url: str, *, links_needed: bool) -> PageLinks | None:
                 if held is None and named:
                     await _outcome(c, url, "failed", "fetch_failed", wall)
                 return links
-            rendered_links, rendered = await asyncio.to_thread(_render, shown.html.encode("utf-8"),
-                                                               "text/html; charset=utf-8", final,
-                                                               got.headers.get("x-robots-tag"))
+            await _beat(c)  # both reads at their limit would outlast a live crawl's heartbeat
+            try:
+                rendered_links, rendered = await _render(shown.html.encode("utf-8"), "text/html; charset=utf-8", final,
+                                                         got.headers.get("x-robots-tag"))
+            except ParserFailed as exc:
+                await _unread(c, url, held, exc)
+                return links
             if has_real_text(rendered.markdown) and not rendered_links.noindex:
                 links, extract = rendered_links, rendered
         if not has_real_text(extract.markdown):  # a lone skip link is no content (F1660): the page needs JavaScript
@@ -1517,6 +1526,15 @@ async def _page(c: _Crawl, url: str, *, links_needed: bool) -> PageLinks | None:
         return None
     await _write(c, page_rel(final, ext=ext), final, got.body, validator_of(got.headers), media or None)
     return None
+
+
+async def _unread(c: _Crawl, url: str, held: KnowledgeDocumentDB | None, exc: ParserFailed) -> None:
+    """A page whose parser was stopped at a limit, or failed: what the base holds of it stays, and the crawl goes on."""
+    c.counts["failed"] += 1
+    c.note(f"{url}: {exc}")
+    c.keep(held)
+    if held is None and url in c.named:
+        await _outcome(c, url, "failed", exc.reason, str(exc))
 
 
 async def _rendered(c: _Crawl, url: str):

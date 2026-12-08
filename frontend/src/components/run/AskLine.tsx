@@ -11,7 +11,12 @@ import { useState } from 'react';
 
 import { Button, Mark } from '@/components/ui';
 
-export function AskLine({ suggestions, onAsk }: { suggestions: string[]; onAsk: (text: string) => void }) {
+export function AskLine({ suggestions, onAsk, placeholder = 'Ask Synapse AI about your workspace, or what to build' }: {
+    suggestions: string[];
+    onAsk: (text: string) => void;
+    /** A new workspace's is shorter (F1800): a phone cut the usual one off, and there is nothing to ask about yet. */
+    placeholder?: string;
+}) {
     const [text, setText] = useState('');
     const chip = 'inline-flex h-8 items-center rounded-full border border-border px-3 text-[13px] text-text-muted transition-colors hover:border-border-strong hover:text-text';
     return (
@@ -35,7 +40,7 @@ export function AskLine({ suggestions, onAsk }: { suggestions: string[]; onAsk: 
                     size={1}
                     value={text}
                     onChange={(e) => setText(e.target.value)}
-                    placeholder="Ask Synapse AI about your workspace, or what to build"
+                    placeholder={placeholder}
                     className="min-w-0 flex-1 bg-transparent py-1 text-sm text-text outline-none placeholder:text-text-faint"
                 />
                 <Button size="sm" type="submit" disabled={!text.trim()}>Ask</Button>

@@ -186,6 +186,74 @@ class TestAHostsOwnKeys:
         assert await model_choices.save_check("claude-haiku-4-5") == (None, None), "offered by the fixture's choices"
 
 
+class TestAModelTheHostWithdrew:
+    """A host says which of its closed catalogue's models were on and no longer are (`set_withdrawn_models`, F1767): the
+    note for one says "no longer available", where "isn't available yet" would promise a model that is not coming. With
+    no hook, one that cannot be read, or a model it does not name, the words stay as they were."""
+
+    GONE = "Claude Haiku 5.5 (synapse.claude-haiku-5-5) is no longer available on Synapse, so it can't answer here."
+
+    @pytest.fixture(autouse=True)
+    def no_hook(self):
+        yield
+        model_choices.set_withdrawn_models(None)
+
+    @staticmethod
+    def _withdrew(*models):
+        asked = []
+
+        async def withdrawn():
+            asked.append(1)
+            return list(models)
+
+        model_choices.set_withdrawn_models(withdrawn)
+        return asked
+
+    async def test_its_note_says_no_longer_available_with_what_can_be_picked(self, client):
+        self._withdrew(UNSERVED)
+        refusal, note = await model_choices.save_check(UNSERVED)
+        assert refusal is None
+        assert note == (f"{self.GONE} You can pick Claude Sonnet 4.6 (synapse.claude-sonnet-4-6), Claude Haiku 4.5 "
+                        "(synapse.claude-haiku-4-5), or leave the model out for the workspace's default."), note
+
+    async def test_a_door_says_it_too(self, client):
+        self._withdrew(UNSERVED)
+        r = await client.post("/api/agents", json=_agent(id="agent_f1767", model=UNSERVED))
+        assert r.status_code == 200 and r.json()["model_note"].startswith(self.GONE), r.text
+
+    async def test_a_model_it_does_not_name_keeps_todays_words(self, client):
+        self._withdrew("synapse.another-model")
+        _refusal, note = await model_choices.save_check(UNSERVED)
+        assert note.startswith(SAID), note
+
+    async def test_a_model_that_is_served_says_nothing_and_the_host_is_not_asked(self, client):
+        asked = self._withdrew(SERVED)
+        assert await model_choices.save_check(SERVED) == (None, None)
+        assert asked == []
+
+    async def test_the_host_is_asked_once_for_many_models(self, client):
+        asked = self._withdrew(UNSERVED)
+        said = await model_choices.notes([UNSERVED, "synapse.nova-nine", "synapse.nova-ten"])
+        assert "no longer available" in said[UNSERVED] and "yet" in said["synapse.nova-nine"]
+        assert asked == [1]
+
+    @pytest.mark.parametrize("hook", ["raises", "nothing"])
+    async def test_a_hook_that_cannot_be_read_keeps_todays_words(self, client, hook):
+        async def broken():
+            if hook == "raises":
+                raise RuntimeError("store down")
+            return None
+
+        model_choices.set_withdrawn_models(broken)
+        _refusal, note = await model_choices.save_check(UNSERVED)
+        assert note.startswith(SAID), note
+
+    async def test_switched_on_it_is_refused_in_the_same_words(self, client, refusing):
+        self._withdrew(UNSERVED)
+        refusal, note = await model_choices.save_check(UNSERVED)
+        assert refusal.startswith(self.GONE) and note is None
+
+
 class TestTheAppAndTheApi:
     async def test_a_save_keeps_the_model_and_says_why_it_cannot_answer(self, client):
         r = await client.post("/api/agents", json=_agent(model=UNSERVED))

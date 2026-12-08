@@ -60,8 +60,15 @@ import type { ShapeNotes } from './readOrchestration';
 
 export type { WorkbenchIssue, WorkbenchMenuItem, WorkbenchRunPhase };
 
-/** Where the canvas stood: its pan and zoom. */
-export interface CanvasViewport { x: number; y: number; zoom: number }
+/** The space a fit was made for: the canvas's size, and what a shell panel covers at its right. */
+export interface CanvasSpace { width: number; height: number; inset: number }
+const sameSpace = (a: CanvasSpace, b: CanvasSpace) => a.width === b.width && a.height === b.height && a.inset === b.inset;
+
+/**
+ * Where the canvas stood: its pan and zoom. `fittedIn`, while the view is still the canvas's own fit and not a place
+ * the person chose: a tab that comes back to another space is fitted again (F1811).
+ */
+export interface CanvasViewport { x: number; y: number; zoom: number; fittedIn?: CanvasSpace | null }
 
 export interface CanvasWorkbenchProps {
     /**
@@ -272,24 +279,38 @@ function Workbench({
     const sheetSpace = cardOpen && phone ? sheetBox.height : 0;
     const freeWidth = box.width - localInset - (cardSpace ? cardSpace + 24 : 0);
     const tier = tierOf(freeWidth);
-    const live = useRef({ card: cardSpace, sheet: sheetSpace, inset: localInset });
+    const live = useRef({ card: cardSpace, sheet: sheetSpace, insetRight });
     useEffect(() => {
-        live.current = { card: cardSpace, sheet: sheetSpace, inset: localInset };
+        live.current = { card: cardSpace, sheet: sheetSpace, insetRight };
     });
     /** The free rectangle now, measured rather than from the last render (a fit can run before the first measure). */
-    const freeNow = useCallback((): { rect: Rect; width: number; height: number } | null => {
+    const freeNow = useCallback((): { rect: Rect; width: number; height: number; space: CanvasSpace } | null => {
         const el = rootRef.current;
         if (!el) return null;
         const r = el.getBoundingClientRect();
-        const rect = freeRect({ width: r.width, height: r.height, ...live.current, insetRight: live.current.inset });
-        return { rect, width: r.width, height: r.height };
+        const inset = Math.max(0, live.current.insetRight - Math.round(window.innerWidth - r.right));
+        const rect = freeRect({ width: r.width, height: r.height, ...live.current, insetRight: inset });
+        return { rect, width: r.width, height: r.height, space: { width: Math.round(r.width), height: Math.round(r.height), inset } };
     }, []);
 
+    // The space the last fit was made for, while the view is still that fit's. Null once the person has panned, zoomed
+    // or moved a step: from then on the view is theirs, and only they move it (F1811).
+    const fittedIn = useRef<CanvasSpace | null>(null);
     const fit = useCallback((duration?: number) => {
         const now = freeNow();
         if (!now) return;
+        fittedIn.current = now.space;
         fitView({ padding: fitPadding(now.rect, now.width, now.height), duration: reduced ? 0 : duration });
     }, [fitView, freeNow, reduced]);
+    // The menu folding, Synapse AI's panel opening or closing, and the window's size all change that space, and a
+    // workflow fitted beside the panel stayed that small after the panel closed. A step's card is not among them: it
+    // slides the view (below). On a phone an open sheet holds the fit, since the keyboard resizes the window as they type.
+    useEffect(() => {
+        const was = fittedIn.current;
+        if (!was || !box.width || sheetSpace) return;
+        if (sameSpace(was, { width: box.width, height: box.height, inset: localInset })) return;
+        fit(was.inset === localInset ? 0 : 300);
+    }, [box.width, box.height, localInset, sheetSpace, fit]);
 
     const stepResults = useMemo(() => {
         if (!record) return null;
@@ -301,16 +322,25 @@ function Workbench({
     const standAt = useRef(viewport ?? null);
     const fitOrStand = useCallback((duration?: number) => {
         const at = standAt.current;
-        if (at) {
-            standAt.current = null;
-            void setViewport(at);
+        standAt.current = null;
+        const now = freeNow();
+        // Unless the view was the canvas's own fit, for a space it no longer has.
+        if (at && !(at.fittedIn && now && !sameSpace(at.fittedIn, now.space))) {
+            fittedIn.current = at.fittedIn ?? null;
+            void setViewport({ x: at.x, y: at.y, zoom: at.zoom });
             return;
         }
         fit(duration);
-    }, [fit, setViewport]);
+    }, [fit, freeNow, setViewport]);
     // Told after every pan and zoom, not at unmount: a parent's cleanup runs before its child's.
     const onViewportRef = useRef(onViewport);
     useEffect(() => { onViewportRef.current = onViewport; });
+    const movedByHand = useCallback(() => {
+        if (!fittedIn.current) return;
+        fittedIn.current = null;
+        // A step that moved leaves the view where it was, so no move of the view would tell the host.
+        onViewportRef.current?.(getViewport());
+    }, [getViewport]);
 
     const graph = useWorkflowGraph({
         orchestration,
@@ -524,7 +554,10 @@ function Workbench({
                 <ReactFlow
                     nodes={graph.nodes}
                     edges={edges}
-                    onNodesChange={graph.onNodesChange}
+                    onNodesChange={(changes) => {
+                        if (changes.some((change) => change.type === 'position')) movedByHand();
+                        graph.onNodesChange(changes);
+                    }}
                     onEdgesChange={graph.onEdgesChange}
                     onConnect={graph.onConnect}
                     onNodeDragStart={() => setDragging(true)}
@@ -539,7 +572,9 @@ function Workbench({
                         graph.onPaneClick();
                     }}
                     onDelete={graph.onDelete}
-                    onMoveEnd={(_event: unknown, at: CanvasViewport) => onViewportRef.current?.(at)}
+                    // A move the canvas makes itself carries no event.
+                    onMove={(event) => { if (event) movedByHand(); }}
+                    onMoveEnd={(_event: unknown, at: CanvasViewport) => onViewportRef.current?.({ ...at, fittedIn: fittedIn.current })}
                     onDragOver={graph.onDragOver}
                     onDrop={graph.onDrop}
                     nodesDraggable={flags.nodesDraggable}
@@ -562,16 +597,19 @@ function Workbench({
                 >
                     <Background variant={BackgroundVariant.Dots} gap={20} size={1} />
                     {minimap && !phone && tier !== 'tight' && (
-                        <MiniMap
-                            pannable
-                            zoomable
-                            ariaLabel="Minimap"
-                            // By who does the work (D211), as the steps themselves are.
-                            nodeColor={(node: any) => ROLE_FILL[stepRole(node.data?.step?.type, node.data?.step)]}
-                            maskColor="var(--minimap-mask)"
-                            className="!m-0"
-                            style={{ right: zoomRight, bottom: 62, width: 204, height: 124 }}
-                        />
+                        // Its moves carry no event either, though the person makes them.
+                        <div className="contents" onPointerDownCapture={movedByHand} onWheelCapture={movedByHand}>
+                            <MiniMap
+                                pannable
+                                zoomable
+                                ariaLabel="Minimap"
+                                // By who does the work (D211), as the steps themselves are.
+                                nodeColor={(node: any) => ROLE_FILL[stepRole(node.data?.step?.type, node.data?.step)]}
+                                maskColor="var(--minimap-mask)"
+                                className="!m-0"
+                                style={{ right: zoomRight, bottom: 62, width: 204, height: 124 }}
+                            />
+                        </div>
                     )}
                     <NodeToolbar
                         nodeId={selectedStepId ?? undefined}
@@ -677,9 +715,9 @@ function Workbench({
                     tier={phone ? 'tight' : tier}
                     minimap={minimap}
                     onMinimap={(on) => setMinimapFlag(on ? '1' : '0')}
-                    zoomIn={() => zoomIn({ duration: reduced ? 0 : 150 })}
-                    zoomOut={() => zoomOut({ duration: reduced ? 0 : 150 })}
-                    zoomTo={(z) => zoomTo(z, { duration: reduced ? 0 : 150 })}
+                    zoomIn={() => { movedByHand(); zoomIn({ duration: reduced ? 0 : 150 }); }}
+                    zoomOut={() => { movedByHand(); zoomOut({ duration: reduced ? 0 : 150 }); }}
+                    zoomTo={(z) => { movedByHand(); zoomTo(z, { duration: reduced ? 0 : 150 }); }}
                     fit={() => fit(300)}
                 />
             )}

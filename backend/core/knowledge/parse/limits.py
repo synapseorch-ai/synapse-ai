@@ -20,6 +20,11 @@ IN_PROCESS_MAX_BYTES = 2 * 1024 * 1024
 
 #: Pages rendered for OCR, dots per inch.
 OCR_DPI = 200
+#: The longest one read of a crawled page may take. A crawl's turn on a worker is ended with the page it is on, and a
+#: crawl that resumed at a page that outlasts every turn would never reach the next one. The worker's turn leaves ten
+#: minutes for its last page, which can be read twice (as fetched, then as a browser rendered it). The slowest honest
+#: page measured, 5 MB of links, took 70 s.
+PAGE_MAX_S = 240
 #: The job bumps a parsing document's `started_at` this often, so reconcile
 #: (`sync.STUCK_AFTER`, 15 min) never takes a long parse for a stuck one.
 HEARTBEAT_S = 60.0
@@ -47,6 +52,11 @@ def _env_int(name: str, default: int) -> int:
 def parse_timeout_s() -> int:
     """How long one document may parse, OCR not included."""
     return _env_int("SYNAPSE_KNOWLEDGE_PARSE_TIMEOUT_S", 1800)
+
+
+def page_timeout_s() -> int:
+    """How long one read of a crawled page may take: a file's limit, and at most `PAGE_MAX_S`."""
+    return min(parse_timeout_s(), PAGE_MAX_S)
 
 
 def parse_memory_mb(*, docling: bool = False) -> int:
