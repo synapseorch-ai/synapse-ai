@@ -40,6 +40,13 @@
   /* F1518: a link in a reply, blue on the light surface (AA). */
   --link: #1d4ed8;
 
+  /* The scrollbar in this look's colours, not the page's behind it, which is
+     dark unless told otherwise (F1824). Safari reads the named ones. */
+  scrollbar-color: var(--edge) transparent;
+  --sb-track: transparent;
+  --sb-thumb: var(--edge);
+  --sb-thumb-hover: var(--muted);
+
   /* Filled in by the [data-font] rules below. */
   --font: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
 
