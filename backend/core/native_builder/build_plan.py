@@ -1810,6 +1810,8 @@ def _answers_read_past(plan: O.Plan, ws: Workspace, readers: set[str]) -> tuple[
 
 #: Said once a run (Naveen 11-05, F1402): a Tool step's argument that writes an object answer as text.
 _OBJECT_TEXT_SAID = "_object_text_said"
+#: That a plan whose workflow closes none of the tasks it takes went back once (F1818).
+TASK_LEFT_OPEN_SAID = "_task_left_open_said"
 
 
 def _objects_put_as_text(s: O.Step, plan: O.Plan, ws: Workspace) -> list[str]:
@@ -1940,6 +1942,19 @@ async def _rules(plan: O.Plan, ws: Workspace, state: dict, notes: list[str] | No
     # missing tool (F866b's invented "Board" provider; SAI2's review, 7).
     # When a board is the right thing at all (F1254): not for a hand-off, and never one nothing reads.
     errors += boards_rule.issues(plan)
+    # A workflow that runs while its board has an open task, and closes none (F1818): sent back once, then said on the
+    # card.
+    if left := boards_rule.left_open(plan):
+        if not state.get(TASK_LEFT_OPEN_SAID):
+            state[TASK_LEFT_OPEN_SAID] = True
+            errors.append("schedule: it runs while a board has an open task, and no step closes the one "
+                          f"step {left[0]} takes, so its next check would do the same task again. Have "
+                          f"{left[0]} answer the card's id with its other fields, and end with an agent step, by "
+                          "the same agent, that closes that card once the work is done (board_update, with what came "
+                          "of it)")
+        elif notes is not None:
+            notes.append("No step closes the task it takes, so its next check would do the same task again: close it "
+                         "on the board yourself, or ask for a step that closes it")
     if len([b for b in plan.boards if not b.yours]) > 1:
         # The build gives or makes one board itself (F1214): two new boards are one too many. Several boards already
         # here are the person's to give, and the card says where (F1736), never a plan refused for them.

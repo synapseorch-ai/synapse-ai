@@ -96,8 +96,9 @@ PRIVATE_STATE_PREFIXES = (
     # Synapse AI's approved review and its send-backs (`review.REVIEW_KEY`, `build_plan._SENDBACK_KEY`), and the
     # structure findings a build has said already (`build_plan._STRUCTURE_SAID_KEY`, D340 D3), and that a field its
     # answer lacks was said (`build_plan._ANSWER_FIELDS_SAID`, F1394), and that an object put into text was
-    # (`build_plan._OBJECT_TEXT_SAID`, F1402).
+    # (`build_plan._OBJECT_TEXT_SAID`, F1402), and that a task left open was (`build_plan.TASK_LEFT_OPEN_SAID`, F1818).
     "_approved_review", "_built_new_beside", "_plan_sendbacks", "_plan_structure_said", "_answer_fields_said", "_object_text_said",
+    "_task_left_open_said",
     # What a Tool step's answer left out of what its tool declares, paths only (`answers_missed.MISSED_KEY`, F1620).
     "_answers_missed",
     # Where a builder run's model came from: the person's pick, the Builder model setting, or the everyday model

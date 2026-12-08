@@ -15,6 +15,8 @@ from one step to the next is the step's output, and a known list is a Loop or a 
 * `settle` and `give_line` (F1736): a plan that names several boards keeps them. Each one already here is the
   person's to give (`yours`): the build makes at most one board itself and gives the rest nothing, and the card says
   which boards to open on the Boards screen and what to add there.
+* `left_open` (F1818): a workflow that runs while its board has an open task, and closes none, does the same task
+  again at its next check.
 """
 from __future__ import annotations
 
@@ -86,8 +88,49 @@ def issues(plan: O.PlanDraft) -> list[str]:
     return found
 
 
-def board_lines(agent_tools: set[str], board: str) -> str:
-    """The section a new agent with board tools is given, from its tools alone."""
+#: Words that close a card, in one clause: a verb with the card as its object ("closes it", "the ticket is resolved"),
+#: or a card marked as done. A closing line, or closing the deal, closes no card.
+_CLOSES = re.compile(
+    r"(?=.*\b(?:clos(?:e|es|ed)|complet(?:e|es|ed)|finish(?:es|ed)?|resolv(?:e|es|ed))\b)"
+    r"(?=.*\b(?:cards?|tasks?|tickets?|it|them)\b)"
+    r"|\b(?:mark|mov|updat|set|chang)\w*\b.*\b(?:done|complete|completed|closed|finished|resolved|failed)\b",
+    re.I | re.S)
+
+
+def on_work(plan: O.PlanDraft) -> bool:
+    """Whether the plan's workflow runs only while its board has an open task."""
+    return bool(plan.schedule and plan.schedule.run_when == "has_work")
+
+
+def left_open(plan: O.PlanDraft) -> list[str]:
+    """The steps that take a task in a workflow that runs while there is one, where work goes on after them and no
+    step's words close it (F1818): the task is open again when the run ends, and the next check does it again. An
+    agent that does the whole job in its own turn closes it there, as its board section says."""
+    if not on_work(plan):
+        return []
+    by_id = {s.id: s for s in plan.steps}
+    if any(_CLOSES.search(c) for s in plan.steps if s.type in ("agent", "workflow") for c in _clauses(_step_words(s))):
+        return []
+    tools = _board_tools(plan)
+    goes_on = {s.id for s in plan.steps if s.type in ("human", "tool", "agent", "workflow")}
+    container = {b: s for s in plan.steps if s.type in ("loop", "parallel") for b in (s.body or [])}
+    found = []
+    for s in plan.steps:
+        if s.type != "agent" or not tools.get(s.agent or "", set()) & {"board_claim", "board_update"}:
+            continue
+        after = _after(s.id, by_id)
+        if home := container.get(s.id):
+            body = list(home.body or [])
+            after |= _after(home.id, by_id) | (set(body[body.index(s.id) + 1:]) if home.type == "loop" else set())
+        if (after - {s.id}) & goes_on:
+            found.append(s.id)
+    return found
+
+
+def board_lines(agent_tools: set[str], board: str, *, on_work: bool = False) -> str:
+    """The section a new agent with board tools is given, from its tools and whether its workflow runs while the
+    board has an open task. There a card it adds for each thing it did would be open work, and start it again; and
+    the card to close is the one it claimed, never one it only added for someone else (F1818)."""
     lines = [f"## Your board\nYou work {board}."]
     if agent_tools & {"board_list", "board_read"}:
         lines.append("Read it first (board_list, then board_read for a card), so nothing already there is done "
@@ -95,8 +138,12 @@ def board_lines(agent_tools: set[str], board: str) -> str:
     if "board_claim" in agent_tools:
         lines.append("Claim a card before you work on it (board_claim), so no one else takes it too.")
     if "board_add" in agent_tools:
-        lines.append("Add a card for each thing you do (board_add).")
-    if "board_update" in agent_tools:
+        lines.append("Add a card only where your work calls for one (board_add): it is open work for whoever takes "
+                     "it up." if on_work else "Add a card for each thing you do (board_add).")
+    if "board_update" in agent_tools and on_work:
+        lines.append("When the work is done, close the card you claimed (board_update), with what came of it, and "
+                     "never one you only added.")
+    elif "board_update" in agent_tools:
         lines.append("Mark a card done when it is (board_update), with what came of it.")
     return " ".join(lines[:1]) + "\n" + " ".join(lines[1:]) if len(lines) > 1 else lines[0]
 
@@ -107,7 +154,8 @@ def with_board_lines(plan: O.PlanDraft, prompts: dict[str, str]) -> dict[str, st
     names = [b.name for b in plan.boards]
     board = (f'the shared boards {listed(names)}; each card goes on one of them, naming the board it belongs on'
              if len(names) > 1 else f'the board "{names[0]}"' if names else "this workflow's own board")
-    return {name: (f"{text.rstrip()}\n\n{board_lines(tools[name], board)}" if tools.get(name) else text)
+    work = on_work(plan)
+    return {name: (f"{text.rstrip()}\n\n{board_lines(tools[name], board, on_work=work)}" if tools.get(name) else text)
             for name, text in prompts.items()}
 
 
