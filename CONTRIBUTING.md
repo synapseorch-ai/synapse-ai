@@ -133,6 +133,8 @@ backend/
 
 **MCP Transport:** Local servers use stdio. Remote servers use Streamable HTTP (SSE) with OAuth 2.0 PKCE or Bearer token auth. Synapse manages token refresh and session lifecycle automatically.
 
+**Example remote MCP servers:** The Apps Pack in `backend/examples/mcp_pack.bundle.json` lists ready-to-import remote servers (GitHub, Slack, Notion, Jira & Confluence, and Floo). Floo is a platform that runs agents' web apps in production: hosting, Postgres, auth, scheduled jobs and storage, managed through MCP. Its entry points at `https://api.getfloo.com/mcp`; replace the placeholder token with your Floo API key (`FLOO_KEY`) on import, or leave the token empty to connect with OAuth. See https://getfloo.com/docs/guides/mcp for the tool list and setup details.
+
 **Where state goes.** There is no data directory, and no module may invent one. Everything an install persists belongs to exactly one of three layers, and which one it is decides where the code goes:
 
 | Kind of thing | Layer | Example |

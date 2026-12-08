@@ -60,13 +60,13 @@
   {
     "id": "mcp_pack",
     "name": "Apps Pack",
-    "description": "Ready-made apps for GitHub, Slack, Notion, Brave Search, and more. Connect your agents to outside services instantly.",
+    "description": "Ready-made apps for GitHub, Slack, Notion, Brave Search, Floo, and more. Connect your agents to outside services instantly.",
     "tags": [
       "mcp_servers"
     ],
     "agent_count": 0,
     "orchestration_count": 0,
-    "mcp_count": 4,
+    "mcp_count": 5,
     "tool_count": 0,
     "file": "mcp_pack.bundle.json"
   }

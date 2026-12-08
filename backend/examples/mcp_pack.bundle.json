@@ -34,6 +34,13 @@
       "token": "",
       "label": "Jira & Confluence",
       "server_type": "remote"
+    },
+    {
+      "name": "floo",
+      "url": "https://api.getfloo.com/mcp",
+      "token": "xxxxxxxxx",
+      "label": "Floo",
+      "server_type": "remote"
     }
   ]
 }
