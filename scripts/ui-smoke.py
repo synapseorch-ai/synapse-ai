@@ -4190,6 +4190,71 @@ async def check_canvasleave(browser) -> str:
     return "an edited workflow asks before Back or a link drops it; an untouched one leaves quietly"
 
 
+@check
+async def check_leavebehind(browser) -> str:
+    """Leaving Workflows asks while any tab holds unsaved work (F1821): with a run's tab in front, and through a link to
+    a run from outside the page, which leaves it where the same link inside opens a tab."""
+    oid = f"orch_uismoke_leavebehind_{int(time.time())}"
+    api("/api/orchestrations", "POST", print_orchestration(oid, "ui-smoke leave behind"))
+    run_id = run_to_end(oid)
+    ctx = await browser.new_context(viewport={"width": WIDE[0], "height": WIDE[1]})
+    page = await ctx.new_page()
+    problems = []
+    ask = page.get_by_role("dialog", name="Discard unsaved changes?")
+    edited = page.locator("input[aria-label='Workflow name']")
+
+    async def shot(name: str) -> None:
+        if os.environ.get("SMOKE_SHOTS"):
+            await page.screenshot(path=os.path.join(os.environ["SMOKE_SHOTS"], f"leavebehind-{name}.png"))
+
+    async def asks(where: str, click) -> None:
+        await click()
+        await asyncio.sleep(0.8)
+        await shot(where.replace(" ", "-"))
+        if not await ask.count():
+            problems.append(f"{where}: left with another tab's unsaved work and no question ({page.url})")
+            return
+        await ask.get_by_role("button", name="Cancel").click()
+        await asyncio.sleep(0.4)
+        if "/workflows" not in page.url:
+            problems.append(f"{where}: Cancel still left, to {page.url}")
+
+    async def outside_link() -> None:
+        # A link where the bell's and the help panel's are: in the page, outside the workflow's own element.
+        await page.evaluate("""(href) => { const a = document.createElement('a'); a.href = href; a.id = 'outside-link';
+            a.textContent = 'run'; a.style.cssText = 'position:fixed;top:0;left:50%;z-index:9999';
+            document.body.append(a); }""", f"/runs/{run_id}")
+        await page.locator("#outside-link").click()
+
+    async def open_edited() -> None:
+        await page.goto(f"{APP}/workflows?id={oid}", wait_until="domcontentloaded")
+        await _wf_canvas(page)
+        await asyncio.sleep(SETTLE)
+        await edited.fill("ui-smoke leave behind, edited")
+
+    try:
+        page.on("dialog", lambda d: asyncio.ensure_future(d.accept()))  # the browser's own prompt, on the next goto
+        await open_edited()
+        await asks("an outside link to a run", outside_link)
+        await open_edited()
+        await page.get_by_role("button", name="Open a workflow in a new tab").first.click()
+        runs = page.get_by_role("group", name="Recent runs")
+        await runs.get_by_role("option", name=re.compile("ui-smoke leave behind")).first.click()
+        await _wf_strip(page).get_by_role("tab", name=re.compile("^Run"), selected=True).wait_for(timeout=15_000)
+        await asyncio.sleep(SETTLE)
+        await asks("a run in front", lambda: page.click('nav[aria-label="Primary"] a[href="/agents"]'))
+        if not problems:
+            await page.click('nav[aria-label="Primary"] a[href="/agents"]')
+            await ask.get_by_role("button", name="Discard changes").click()
+            await page.wait_for_url("**/agents", timeout=10_000)
+    finally:
+        await ctx.close()
+        drop_fixture(oid)
+    if problems:
+        raise AssertionError("; ".join(problems))
+    return "leaving Workflows asks with a run in front, and through a run's link outside the page"
+
+
 # ── the live run on the canvas (M3a-2) ───────────────────────────────────────
 
 def signal_orchestration(oid: str) -> dict:
