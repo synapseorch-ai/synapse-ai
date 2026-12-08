@@ -46,6 +46,9 @@ async def schedule_question_settled(pending: dict, *, how: str, why: str) -> Non
     sched = pending.get("schedule") or {}
     if not sched.get("run_id"):
         return
+    # What that run had claimed is open again, for the run that comes next (F1817).
+    from core.boards import resolve as _board_resolve
+    await _board_resolve.release(sched["run_id"], settings=None, why="its question was not answered")
     try:
         log = schedule_logger.ScheduleLogger(
             schedule_id=sched.get("id") or "", schedule_name=sched.get("name") or "", target_type="agent",
@@ -651,12 +654,15 @@ class ScheduleManager:
                 if event.get("type") == "human_input_required":
                     parked = True
                 if event.get("type") == "human_input_required" and event.get("kind") == "tool_approval":
+                    # It keeps what it claimed while its question waits (F1817).
+                    from core.boards import resolve as _board_resolve
+                    await _board_resolve.hold_for_firing(run_id)
                     await self._park(s, run_id, event, message=message, progress=latest_progress)
                 yield event
         finally:
             if not parked:
-                # The firing is over: what it claimed is open for the next one. A parked firing keeps
-                # its claims until they lapse.
+                # The firing is over: what it claimed is open for the next one. One stopped on a question
+                # nobody can answer here keeps its claims until they lapse.
                 from core.boards import resolve as _board_resolve
                 await _board_resolve.release(run_id, settings=None, why="the scheduled run ended")
 

@@ -101,14 +101,10 @@ def build_tools(turn: TurnBoards) -> list:
 # ── how a card reads ────────────────────────────────────────────────────────────
 
 
-def _until(card: store.Card) -> str:
-    return card.claim_expires_at.strftime("%H:%M UTC") if card.claim_expires_at else "?"
-
-
 def _status(card: store.Card, turn: TurnBoards) -> str:
     if card.status == "claimed":
         who = "you" if card.held_by(turn.holder) else (card.holder_label or card.holder_agent or "someone")
-        return f"claimed by {who} until {_until(card)}"
+        return f"claimed by {who} until {card.until}"
     if card.status == "done":
         if card.kind == "note":
             return "closed"
@@ -224,7 +220,8 @@ async def digest(turn: TurnBoards, *, turns_left: int | None = None) -> Digest:
     still holds, first (F582): one more query, only then."""
     await turn.refresh()
     work = [b for b in turn.work() if b.board_id]
-    rows = await store.digest_cards([b.board_id for b in work], run_id=turn.run_id, per_board=DIGEST_LINES)
+    rows = await store.digest_cards([b.board_id for b in work], run_id=turn.run_id, per_board=DIGEST_LINES,
+                                    holder=turn.holder)
     share = _allocate(rows, work)
     lines = [_HEADER]
     if turn.holding and turns_left is not None and 1 <= turns_left <= 2:
@@ -287,7 +284,7 @@ def _refused(text: str) -> Outcome:
 
 
 async def _card_for(turn: TurnBoards, card_id: Any, *, work: bool = True) -> tuple[store.Card, TurnBoard]:
-    card = await store.get_card(str(card_id or "").strip())
+    card = await store.get_card(str(card_id or "").strip(), holder=turn.holder)
     board = turn.for_board_id(card.board_id) if card is not None else None
     if card is None or board is None:
         raise store.NoSuchCard(f"There is no card {card_id} on your boards. board_list shows them.")
@@ -380,7 +377,8 @@ async def _run(name: str, args: dict[str, Any], turn: TurnBoards, *, tainted: bo
         statuses = {"open": ("open",), "claimed": ("claimed",), "done": ("done",),
                     "all": ("open", "claimed", "done")}.get(status, ("open", "claimed"))
         cards = await store.list_cards(ids, statuses=statuses, kind=args.get("kind"), run_id=turn.run_id,
-                                       only_run=bool(args.get("this_run")), query=args.get("query"), limit=31)
+                                       only_run=bool(args.get("this_run")), query=args.get("query"), limit=31,
+                                       holder=turn.holder)
         more = len(cards) > 30
         cards = cards[:30]
         if not cards:
@@ -409,7 +407,7 @@ async def _run(name: str, args: dict[str, Any], turn: TurnBoards, *, tainted: bo
         claimed, newly = await store.claim(card.id, turn.holder, by=turn.actor)
         turn.holding, turn.renewed_at = True, time.monotonic()
         text = (f"{'Claimed' if newly else 'You already hold'} {card.id} until "
-                f"{_until(claimed)}. It renews while you work and is released when your turn ends.")
+                f"{claimed.until}. It renews while you work and is released when your turn ends.")
         return Outcome(observation=text, preview=text.split(".", 1)[0])
 
     if name == "board_update":
@@ -432,7 +430,7 @@ async def _run(name: str, args: dict[str, Any], turn: TurnBoards, *, tainted: bo
                 fresh = await store.update_card(card.id, version=version, by=turn.actor, holder=turn.holder,
                                                 tainted=tainted, needs_result=True, **changes)
             except (store.StaleCard, store.CardClosed) as conflict:
-                now = getattr(conflict, "card", None) or await store.get_card(card.id) or card
+                now = getattr(conflict, "card", None) or await store.get_card(card.id, holder=turn.holder) or card
                 notes = await store.comments(now.id)
                 _saw(turn, [now], full=True)
                 why = ("changed since you saw it" if isinstance(conflict, store.StaleCard)

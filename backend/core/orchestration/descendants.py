@@ -46,10 +46,17 @@ async def settle_descendants(run_id: str, status: str, reason: str) -> list[str]
 
     Returns the ids settled. Never raises: a run that stopped has stopped, and a
     child it could not settle is logged, not a second failure.
+
+    Every way a run stops comes here, a run stopped while it waited for a person
+    among them, which no engine ends: so the tasks each of them held on a board
+    are freed here too (F1817).
     """
+    from core.boards import resolve as board_resolve
+
     from .state import SharedState
     from .state_store import unfinished_descendants
 
+    await board_resolve.release(run_id, prefix=True, settings=None, why=f"the run {status}")
     try:
         child_ids = await unfinished_descendants(run_id)
     except Exception as exc:  # noqa: BLE001 — settling is best effort on a run already over
@@ -76,6 +83,7 @@ async def settle_descendants(run_id: str, status: str, reason: str) -> list[str]
         try:
             await restored.checkpoint()
             settled.append(child_id)
+            await board_resolve.release(child_id, prefix=True, settings=None, why=f"the run {status}")
         except Exception as exc:  # noqa: BLE001
             _log.warning(f"descendant {child_id} of {run_id} could not be settled: {exc}")
     return settled
