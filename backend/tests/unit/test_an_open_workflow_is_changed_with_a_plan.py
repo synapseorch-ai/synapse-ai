@@ -126,3 +126,32 @@ async def test_an_update_with_no_workflow_open_is_told_how_to_open_it(client):
     sent = await _call("submit_plan", UPDATE, run)
     assert "edit_steps" in sent["error"] and "submit_change" in sent["error"], sent
     assert "kind create" in sent["error"], "something new is still planned as new"
+
+
+async def test_an_open_workflow_with_no_steps_is_planned_as_new_not_opened_again(client):
+    """Its update and its hand-over are told the same thing, so the planner is never sent from one to the other."""
+    from core.store.resources import save_orchestration
+
+    empty = {"id": "orch_empty", "name": "Empty one", "description": "", "entry_step_id": "", "steps": []}
+    await save_orchestration(dict(empty))
+    run = await _run(intent="update", existing_orch=json.dumps(empty), current_orchestration_id="orch_empty")
+    again = await _call("submit_change", {"ops": [{**EDIT_STEPS, "target": {"kind": "workflow",
+                                                                           "id": "orch_empty"}}]}, run)
+    sent = await _call("submit_plan", {**UPDATE, "title": "Empty one"}, run)
+    for said in (again, sent):
+        assert "kind create" in said["error"], said
+        assert "submit_change" not in said["error"], said
+
+
+async def test_the_open_workflow_beside_another_change_goes_back_too(client):
+    run = await _handed_over(await _run(intent="manage"))
+    again = await _call("submit_change", {"ops": [EDIT_STEPS, {
+        "op": "run_workflow", "target": {"kind": "workflow", "id": "orch_quotes"}, "fields": {"message": "go"}}]}, run)
+    assert "kind update" in again.get("error", ""), again
+
+
+async def test_any_other_change_to_the_open_workflow_is_still_a_change(client):
+    run = await _handed_over(await _run(intent="manage"))
+    sent = await _call("submit_change", {"ops": [{
+        "op": "run_workflow", "target": {"kind": "workflow", "id": "orch_quotes"}, "fields": {"message": "go"}}]}, run)
+    assert sent.get("finish") == "submit_change", sent

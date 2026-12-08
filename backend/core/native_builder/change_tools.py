@@ -306,6 +306,8 @@ async def submit_change(args: dict, server_module: Any, events: list[dict]) -> d
         if _unshown_send_back(run) or not isinstance(submitted, dict):
             return {"error": PLAN_UNSHOWN}
         return dict(submitted)
+    if run is not None and (already := await _already_open(run.shared_state, ops)) is not None:
+        return {"error": already}
     kinds =run.shared_state.setdefault(_KINDS_KEY, {}) if run is not None else {}
     for n, op in enumerate(ops, 1):
         if not isinstance(op, dict):
@@ -418,6 +420,13 @@ PLAN_SEND_BACKS = 2
 _PLAN_SENT = "_plan_kept_sent_back"
 CHANGE_IT_WAITS = ("The person chose to change “{name}”, the workflow already here named like the build, with the plan: "
                    "finish with submit_plan as you had it, and code reads “{name}” for you to plan its update.")
+#: `edit_steps` on the workflow this run has already read (F1806): handing it over again reads the same workflow and
+#: comes back here, with nothing to say why, until the run stops with nothing changed.
+ALREADY_OPEN = ("“{name}” is open here already, as `workflow` in what this workspace has: change its steps with "
+                "submit_plan, kind update, as edits by its step ids. Don't send edit_steps for it again.")
+#: The same, for a workflow with no steps to edit (an empty one, or one that does not read as a plan).
+OPEN_NOT_A_PLAN = ("“{name}” was read, and it has no steps that can be edited here: plan it as a new workflow with "
+                   "submit_plan, kind create. Don't send edit_steps for it again.")
 PLAN_UNDER_REVIEW = ("This run's plan is under review, and the person's reply is to it: finish with submit_plan, the "
                      "whole plan again with their reply in it. A tool they describe for it is a part of the plan (its "
                      "API, made at the build's yes), never a change on its own: a change here would make that part "
@@ -426,6 +435,23 @@ PLAN_UNDER_REVIEW = ("This run's plan is under review, and the person's reply is
 KEPT_PLAN = ("I kept the plan above as it is: your reply came back as a change on its own ({lines}), which would make "
              "only that and leave the rest of the plan unbuilt. Tell me what to change in the plan, or approve it as "
              "it is.")
+
+
+async def _already_open(state: dict, ops: list) -> str | None:
+    """What the planner is told when its change hands over the workflow this run has read (F1806); None when it names
+    another one, several, or none."""
+    from core.native_builder.build_plan import _base, read_workflow
+
+    handed = [o for o in ops if isinstance(o, dict) and o.get("op") == "edit_steps"]
+    read = read_workflow(state)
+    if read is None or not handed:
+        return None
+    flows = await candidates("workflow") or []
+    for op in handed:
+        found = resolve(flows, op.get("target") if isinstance(op.get("target"), dict) else {})
+        if len(found) == 1 and found[0]["id"] == read["id"]:
+            return (ALREADY_OPEN if _base(state) is not None else OPEN_NOT_A_PLAN).format(name=found[0]["name"])
+    return None
 
 
 def _plan_under_review(state: dict) -> bool:

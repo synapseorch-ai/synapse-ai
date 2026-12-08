@@ -206,14 +206,26 @@ async def workspace(server_module: Any) -> Workspace:
                      takes=takes)
 
 
+def _existing(state: dict) -> dict:
+    """On an update, what `get_orchestration` answered; {} otherwise."""
+    existing = _obj(state.get(EXISTING_KEY))
+    if isinstance(existing, dict) and isinstance(existing.get("orchestration"), dict):
+        existing = existing["orchestration"]
+    return existing if state.get("intent") == "update" and isinstance(existing, dict) else {}
+
+
+def read_workflow(state: dict) -> dict | None:
+    """On an update, the workflow this run has read, as it is saved; None before one is read."""
+    existing = _existing(state)
+    return existing if existing.get("id") else None
+
+
 def _base(state: dict) -> O.Plan | None:
     """On an update, the workflow as a Plan: what the planner's `edits` apply to."""
     from core.native_builder.compile import plan_from_workflow
 
-    existing = _obj(state.get(EXISTING_KEY))
-    if isinstance(existing, dict) and isinstance(existing.get("orchestration"), dict):
-        existing = existing["orchestration"]
-    if state.get("intent") != "update" or not isinstance(existing, dict) or not existing.get("steps"):
+    existing = _existing(state)
+    if not existing.get("steps"):
         return None
     try:
         return plan_from_workflow(existing)
@@ -1047,6 +1059,15 @@ def first_reads_kept_empty(plan: O.Plan) -> tuple[O.Plan, list[str]]:
     return out, notes
 
 
+#: An update with no workflow read (F1806): how to open the one to change. A plan not built yet is no workflow.
+NONE_OPEN = ("kind: an update needs the workflow to change, and none is open here. To change a saved workflow's steps, "
+             "finish with submit_change instead, one op, edit_steps, naming it: it is then read for you to plan its "
+             "update. Something new, or a plan not built yet, is kind create")
+#: An update of a workflow that was read and has no steps as a plan: opening it again would change nothing.
+NO_STEPS_TO_EDIT = ("kind: the open workflow has no steps that can be edited here, so plan it as a new one (kind "
+                    "create)")
+
+
 async def examine(raw: Any, server_module: Any, *, ws: Workspace | None = None, state: dict | None = None,
                   without: list[str] | None = None, alone: list[str] | None = None) -> Examined:
     """The planner's Plan held to every rule, as data: `errors` the planner can fix, `missing` the tools nothing here
@@ -1067,8 +1088,7 @@ async def examine(raw: Any, server_module: Any, *, ws: Workspace | None = None, 
     base = _base(state)
     if plan.kind == "update":
         if base is None:
-            return Examined(None, ["kind: an update needs the workflow to change; there is none open here, so plan "
-                                   "a new one (kind create)"])
+            return Examined(None, [NO_STEPS_TO_EDIT if read_workflow(state) is not None else NONE_OPEN])
         if plan.edits:
             edited, problems = apply_edits(base, plan.edits)
             if problems:
