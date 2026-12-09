@@ -23,6 +23,7 @@ export * from './model';
 export { NeedsYou, type ToolCall, type WaitingBrief } from './NeedsYou';
 export { NestedRuns } from './NestedRuns';
 export { PathGlyph } from './PathGlyph';
+export { Question } from './Question';
 export { RawEventLog } from './RawEventLog';
 export { RecentRuns } from './RecentRuns';
 export { RunCost } from './RunCost';

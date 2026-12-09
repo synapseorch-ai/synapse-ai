@@ -238,6 +238,7 @@ export function ossRunRecord(data: any, workflow: Orchestration | null, schedule
         sharedState: data.shared_state && typeof data.shared_state === 'object' ? data.shared_state : {},
         tasks: Array.isArray(data.tasks) ? data.tasks : [],
         humanPrompt: data.waiting_for_human ? (data.human_prompt ?? null) : null,
+        humanPromptParts: data.waiting_for_human ? (data.human_prompt_parts ?? null) : null,
         humanFields: Array.isArray(data.human_fields) ? data.human_fields : null,
         humanContext: data.human_context ?? null,
         error: data.error ?? null,

@@ -27,7 +27,7 @@ import {
   AgentAvatar, AgentIntro, AgentTurn, Composer, composerPillClass, HelperLanes, HelperNote, PillAvatar, RunChip, UserBubble,
   agentFromHelper, foldHelpers, isHelperEvent, laneFromRecord, toolsUsedBesideLanes, type HelperLaneData,
 } from '@/components/assistant';
-import { StepIcon, type StepRole } from '@/components/run';
+import { Question, StepIcon, type StepRole } from '@/components/run';
 import {
   LEAD_TOOLS, TeamView, answeredHere, teamActivity, emptyTeam, foldTeam, hasTeam, isTeamEvent, personNote, teamFromTurn,
   teamSummaryLine, workingMembers, type MemberAnswer, type MemberLaneData, type TeamState,
@@ -2738,6 +2738,8 @@ function ChatConversation({ tab, onChange, onBusy, onOpenAgent, onOpenChat, onBr
             run_id: data.run_id,
             orch_step_id: data.orch_step_id,
             agent_context: data.agent_context,
+            // Which words of the question the run filled in (F1828): drawn as written.
+            prompt_parts: data.prompt_parts,
             channel_id: data.channel_id,
             // A gated tool call, rather than a workflow asking a question. It
             // has no run behind it — the turn itself is what resumes — so it
@@ -3160,7 +3162,7 @@ function ChatConversation({ tab, onChange, onBusy, onOpenAgent, onOpenChat, onBr
               <span aria-hidden className="size-2 rounded-full bg-person" />
               Human Input Required
             </span>
-            <Markdown breaks className="text-[15px] leading-relaxed">{msg.content}</Markdown>
+            <Question text={msg.content} parts={msg.data?.prompt_parts} className="text-[15px] leading-relaxed" />
             {Array.isArray(msg.data?.fields) && msg.data.fields.length > 0 ? (
               <HumanStepAnswer
                 fields={msg.data.fields}

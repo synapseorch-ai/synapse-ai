@@ -256,3 +256,61 @@ async def asked_again(definition: Mapping | None, shared_state: Mapping | None, 
     shown = public_event({"type": "human_input_required", "context_key": context_key,
                           **({"context": typed} if typed is not None else {})}) or {}
     return {"context_key": shown.get("context_key"), **({"context": shown["context"]} if "context" in shown else {})}
+
+
+#: How far down a paused nest its question is followed: a nested run waits on the run it started, which may itself wait
+#: on one nested in it.
+_NEST_DEPTH = 8
+
+
+async def asked_parts(run: Any) -> list[dict] | None:
+    """The question `run` waits on in its parts (`steps.question_parts`, F1828), for a page that opens it later: the
+    author's words apart from each value the run filled in, which the app shows as written. Read again from the run as
+    stored, as `asked_again` reads its object: the step that asked in the run's own definition, its state and the
+    workspace's variables, masked through the one public door; a nested pause from the run that asked, down its nest
+    (`nested_run_id`). So a run that paused before the parts existed is read with them too.
+
+    None when no Human step's words are there to read again (a tool's approval, a turn limit, a run that kept no
+    definition), when nothing was filled in, for Synapse AI's own run, and when the words read again are not the ones
+    the run recorded (a variable changed while it waits): the page then draws the recorded words as before."""
+    from core import variables
+    from core.events_public import public_event
+    from core.models_orchestration import StepConfig
+    from core.native_builder.identity import is_builder_run
+    from core.orchestration.state import SharedState
+    from core.orchestration.steps import asked_parts_of
+    from core.secret_scrub import refresh_held
+
+    recorded = getattr(run, "human_prompt", None)
+    if not recorded or await is_builder_run(run):
+        return None
+    asking = run
+    for _ in range(_NEST_DEPTH):
+        nested = getattr(asking, "nested_run_id", None)
+        if not nested:
+            break
+        try:
+            asking = (await SharedState.restore(nested)).run
+        except FileNotFoundError:
+            return None
+    step_id = asking_step_id(asking.step_history, asking.current_step_id)
+    definition = getattr(asking, "definition", None)
+    steps = definition.get("steps") if isinstance(definition, Mapping) else None
+    found = next((s for s in steps or [] if isinstance(s, Mapping) and s.get("id") == step_id), None)
+    if found is None or found.get("type") != "human":
+        return None
+    try:
+        step = StepConfig.model_validate(dict(found))
+    except Exception:  # noqa: BLE001 — a step this engine cannot read has no words to read again
+        return None
+    try:
+        values = await variables.load()
+    except Exception:  # noqa: BLE001 — as the engine reads them: a store hiccup leaves none
+        values = {}
+    await refresh_held()
+    parts = await asked_parts_of(step.human_prompt or "Please provide input to continue.", asking, values,
+                                 variables.secret_names())
+    if not parts or "".join(p["text"] for p in parts) != recorded:
+        return None
+    shown = public_event({"type": "human_input_required", "prompt_parts": parts}) or {}
+    return shown.get("prompt_parts") or None

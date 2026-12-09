@@ -33,6 +33,8 @@ import remarkGfm from "remark-gfm";
 
 import { cn } from "@/lib/cn";
 
+import { asWritten } from "./markdownValues";
+
 /**
  * One of this app's own paths: a single "/" then anything but a slash. A "can't" ends with its screen's link,
  * `[Evals](/evals)` (F1265), which opens in place; `//host` (protocol-relative) and `/\host` are other sites and
@@ -230,6 +232,7 @@ export function Markdown({
   className,
   breaks = false,
   frontMatter = false,
+  values,
 }: {
   children: string;
   className?: string;
@@ -237,14 +240,20 @@ export function Markdown({
   breaks?: boolean;
   /** A file's leading YAML block shows as a `yaml` code block, not as a heading (the Vault's files). */
   frontMatter?: boolean;
+  /** Values a run filled in, each drawn as written where `questionSource` marked it in the text (F1828). */
+  values?: string[];
 }) {
   if (!children) return null;
+  // A value goes in before line breaks are kept, so its own lines are never split into breaks.
+  const plugins = values?.length
+    ? [remarkGfm, asWritten(values), ...(breaks ? [keepLineBreaks] : [])]
+    : breaks ? PLUGINS_KEEPING_BREAKS : PLUGINS;
   return (
     // `break-words`: a long unbroken token — a URL, a path, base64 — breaks
     // inside its line instead of running out of the message (F217). It does
     // not change a table's or a code block's own width, so both still scroll.
     <div className={cn("text-sm text-text break-words", className)}>
-      <ReactMarkdown remarkPlugins={breaks ? PLUGINS_KEEPING_BREAKS : PLUGINS} components={COMPONENTS}>
+      <ReactMarkdown remarkPlugins={plugins} components={COMPONENTS}>
         {frontMatter ? frontMatterShown(children) : children}
       </ReactMarkdown>
     </div>

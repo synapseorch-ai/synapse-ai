@@ -237,6 +237,8 @@ export interface OrchestrationRun {
     current_step_id?: string;
     waiting_for_human: boolean;
     human_prompt?: string;
+    /** The question in parts, each value the run filled in apart (F1828). */
+    human_prompt_parts?: { text: string; filled?: boolean }[];
     human_fields?: { name: string; type: string; label: string; options?: string[]; approval?: boolean; default?: string | number | boolean }[];
     total_tokens_used: number;
     total_cost_usd: number;

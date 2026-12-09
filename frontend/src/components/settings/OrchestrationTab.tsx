@@ -401,6 +401,9 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
     // screens' `RunLogState`, folded by their `applyRunEvent` (M3a-2).
     const [runLog, setRunLog] = useState<RunLogState>(emptyRunLog);
     const [humanPrompt, setHumanPrompt] = useState<string | null>(null);
+    // Which words of it the run filled in (F1828): the card shows those as written. Read beside each question,
+    // and used only while they spell the one shown.
+    const [humanPromptParts, setHumanPromptParts] = useState<RunRecord['humanPromptParts']>(null);
     // What the question is about (the step's first input key with a value, or
     // the newest step output) and the key it came from, so its box can say what
     // it is (U65); a question from before the key was sent says "this run".
@@ -629,6 +632,7 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
                 }
                 if (data.waiting_for_human && data.human_prompt) {
                     setHumanPrompt(data.human_prompt);
+                    setHumanPromptParts(data.human_prompt_parts ?? null);
                     setHumanContext(data.human_context ? { text: String(data.human_context), key: null } : null);
                     setHumanFields(fieldList(data.human_fields));
                     setHumanValues(initialHumanValues(fieldList(data.human_fields)));
@@ -1135,6 +1139,7 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
                     setRunStatus('paused');
                     if (data.waiting_for_human && data.human_prompt) {
                         setHumanPrompt(data.human_prompt);
+                        setHumanPromptParts(data.human_prompt_parts ?? null);
                         setHumanContext(data.human_context ? { text: String(data.human_context), key: null } : null);
                         setHumanFields(fieldList(data.human_fields));
                         setHumanValues(initialHumanValues(fieldList(data.human_fields)));
@@ -1396,6 +1401,7 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
                 // the record's start, read when the run was reopened.
                 if (!fromJournal) setWaitingSince(null);
                 setHumanPrompt(data.prompt || 'Please provide input:');
+                setHumanPromptParts(data.prompt_parts ?? null);
                 setHumanContext(data.agent_context
                     ? { text: String(data.agent_context), key: data.context_key || null }
                     : null);
@@ -1526,6 +1532,7 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
         sharedState: {},
         tasks: [],
         humanPrompt,
+        humanPromptParts,
         humanFields,
         humanContext: humanContext?.text ?? null,
         humanContextKey: humanContext?.key ?? null,

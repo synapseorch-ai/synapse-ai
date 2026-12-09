@@ -154,6 +154,11 @@ def _shrink(event: dict) -> dict:
         return {"type": event.get("type", "unknown"), "truncated": True,
                 "error": "unserializable event"}
     shrunk = dict(event)
+    # A question's parts repeat its words (F1828): let go of them first, whole, so the question itself is kept; a page
+    # reading the journal then draws the words as before, and the run's own read still names the parts.
+    if shrunk.pop("prompt_parts", None) is not None and len(json.dumps(shrunk, default=str)) <= MAX_EVENT_BYTES:
+        shrunk["truncated"] = True
+        return shrunk
     for key in _HEAVY_KEYS:
         if key in shrunk:
             shrunk[key] = _truncate_strings(shrunk[key], 2_000)

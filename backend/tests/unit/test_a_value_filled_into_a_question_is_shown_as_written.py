@@ -23,6 +23,9 @@ from pathlib import Path
 import pytest
 from _fakes import seed as S
 
+from tests.unit.test_a_failed_child_fails_its_parent import driver, worker  # noqa: F401 — fixtures
+from tests.unit.test_a_root_reads_running_while_its_child_works import _three_levels
+
 ROOT = Path(__file__).resolve().parents[3]
 FRONTEND = ROOT / "frontend"
 SRC = FRONTEND / "src"
@@ -134,6 +137,22 @@ class TestAWaitingRunIsReadWithItsParts:
         assert await asked_parts(run) is None
 
 
+class TestANestedQuestionIsReadFromTheRunThatAsked:
+    async def test_two_levels_down(self, driver):
+        """The root records the question a run nested two levels under it asked; its parts are read from that run,
+        in process and on the fleet alike."""
+        from core.orchestration.pauses import asked_parts
+        from core.orchestration.state import SharedState
+
+        l1 = await _three_levels("orch_f1828n", [
+            {"id": "ask", "name": "Review", "type": "human", "human_prompt": "Review **it**:\n\n{{ state.user_input }}",
+             "output_key": "review", "next_step_id": None}], "ask")
+        assert await driver.start(l1, "run_f1828n") == "paused"
+        root = (await SharedState.restore("run_f1828n")).run
+        assert root.human_prompt == "Review **it**:\n\ngo"
+        assert await asked_parts(root) == [{"text": "Review **it**:\n\n"}, {"text": "go", "filled": True}]
+
+
 class TestTheJournalKeepsTheQuestion:
     def test_an_oversized_question_lets_go_of_its_parts_first(self):
         from core.orchestration import journal
@@ -213,11 +232,14 @@ class TestTheAppDrawsAValueAsWritten:
     @pytest.mark.parametrize("parts", [
         None, [], [{"text": LEAD}, {"text": DRAFT}],
         [{"text": LEAD}, {"text": "an older draft", "filled": True}],
-        [{"text": LEAD + "0"}, {"text": DRAFT, "filled": True}],
         "not a list", [{"words": LEAD}],
-    ], ids=["none", "empty", "nothing-filled", "another-question", "a-mark-in-the-words", "not-a-list", "no-text"])
+    ], ids=["none", "empty", "nothing-filled", "another-question", "not-a-list", "no-text"])
     def test_parts_that_do_not_spell_the_question_are_not_used(self, drawn, parts):
         assert drawn(LEAD + DRAFT, parts) is None
+
+    def test_words_that_hold_a_marks_own_characters_are_drawn_as_before(self, drawn):
+        mark = "\ue000" + "0" + "\ue001"
+        assert drawn(LEAD + mark + DRAFT, [{"text": LEAD + mark}, {"text": DRAFT, "filled": True}]) is None
 
 
 def _source(rel: str) -> str:

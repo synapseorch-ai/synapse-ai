@@ -237,7 +237,11 @@ from core.native_builder import prompt_lint, seed
 #: its place, so Decline stays, edb987e9… (on F1754's 15e5b5c8).
 #: F1754 (2): plan_steps.md's human bullet says a step the person asked to be shown nothing asks as they asked, and the
 #: card says it is approved without showing what goes out, 2ecce51d… (on F1753's edb987e9).
-BUNDLE_SHA256 = "2ecce51d2862a826fe79f4a0bf7fc286ad71d5c81c6bfd1c144e017b20214f1c"
+#: F1828: plan_steps.md says text a step writes for a later step to send is asked for as plain text (no Markdown
+#: marks, no Subject: or To: line in it; a subject or an address the send needs is a field of its own), and the
+#: human bullet shows the text that goes out only as a textarea field's `default`, short values in its prompt or
+#: a field, 231d9c8e… (on F1754's 2ecce51d).
+BUNDLE_SHA256 = "231d9c8eee588980c63a27032d9228673240fcb71bc52e0a3d0a19685ddc05c4"
 
 
 def _sha(definitions) -> str:

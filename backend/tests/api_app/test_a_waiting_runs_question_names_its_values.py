@@ -53,12 +53,14 @@ class TestTheReadNamesTheValues:
         await variables.save({"tone": "warm"})
         orch = await seed_orchestration(id="orch_f1828_older", entry_step_id="review", state_schema={},
                                         steps=_steps())
-        await SharedState(OrchestrationRun(
+        older = OrchestrationRun(
             run_id="run_f1828_older", orchestration_id=orch["id"], status="paused", waiting_for_human=True,
             human_prompt=LEAD + DRAFT, human_fields=_steps()[0]["human_fields"], current_step_id="review",
-            shared_state={"user_input": "go", "draft": DRAFT}, definition=orch,
+            shared_state={"user_input": "go", "draft": DRAFT},
             step_history=[{"step_id": "review", "step_name": "Review", "status": "paused",
-                           "started_at": "2026-12-04T16:00:00Z"}])).checkpoint()
+                           "started_at": "2026-12-04T16:00:00Z"}])
+        older.keep_definition(orch)
+        await SharedState(older).checkpoint()
         run = (await client.get("/api/orchestrations/runs/run_f1828_older")).json()
         assert [p["text"] for p in run["human_prompt_parts"] if p.get("filled")] == ["warm", DRAFT]
 
