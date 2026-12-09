@@ -4488,6 +4488,83 @@ async def check_runcard(browser) -> str:
     return "the card opens on the question by itself; empty words are not sent; Enter and a lone Yes / No answer it"
 
 
+#: A draft as a model writes one, marks and all: what the card must show character for character (F1828).
+AS_WRITTEN_DRAFT = "**Subject: Harbor & Pine weekly**\n\nWe welcomed **1 new office**.\n\nWarmly,\nThe Harbor & Pine team"
+
+
+async def _asked_as_written(card) -> list[str]:
+    """What is wrong with how `card` shows `AS_WRITTEN_DRAFT` inside its question: the value as one span of its own
+    text, its marks and lines kept, beside the author's own bold word."""
+    problems = []
+    values = card.locator("[data-as-written]")
+    if await values.count() != 1:
+        problems.append(f"{await values.count()} values drawn as written, not 1")
+    elif (await values.first.inner_text()) != AS_WRITTEN_DRAFT:
+        problems.append(f"the value reads {(await values.first.inner_text())!r}")
+    bold = [t.strip() for t in await card.locator("strong").all_inner_texts()]
+    if bold != ["Review"]:
+        problems.append(f"the bold words are {bold}, not the author's 'Review' alone")
+    return problems
+
+
+@check
+async def check_asked_as_written(browser) -> str:
+    """A value the run filled into a person's question is shown as written; the author's words keep their Markdown
+    (F1828).
+
+    A draft with `**` marks was drawn bold on the card while the send sent the marks: what was approved was not what
+    went out. The question here is "**Review** it:" and a drafted value with marks of its own. In the editor's setup
+    card (the live event's parts) and on the run page at desk and phone width (the run's read), the draft is one span
+    of its own text, its marks and line breaks kept, and only the author's word is bold. Model-free.
+    """
+    oid = f"orch_uismoke_aswritten_{int(time.time())}"
+    flow = ask_orchestration(oid, [{"name": "approved", "type": "boolean", "label": "Send it?"}])
+    flow["steps"][0].update({"name": "Draft", "print_content": AS_WRITTEN_DRAFT, "output_key": "draft"})
+    flow["steps"][1]["human_prompt"] = "**Review** it:\n\n{{state.draft}}"
+    api("/api/orchestrations", "POST", flow)
+    problems: list[str] = []
+    run_id = None
+    try:
+        ctx = await browser.new_context(viewport={"width": WIDE[0], "height": WIDE[1]})
+        page = await ctx.new_page()
+        try:
+            await page.goto(f"{APP}/workflows?id={oid}", wait_until="domcontentloaded")
+            await page.locator(".react-flow__node").first.wait_for(timeout=30_000)
+            await asyncio.sleep(SETTLE)
+            await page.get_by_role("button", name="Run now", exact=True).click()
+            card = page.locator(CARD_QUESTION)
+            await card.wait_for(timeout=30_000)
+            problems += [f"editor: {p}" for p in await _asked_as_written(card)]
+            await card.get_by_role("button", name="Decline", exact=True).click()
+            await page.get_by_text("Done — status: completed").first.wait_for(timeout=30_000)
+        finally:
+            await ctx.close()
+        run_id = run_to_end(oid)
+        for where, (width, height) in (("run page", WIDE), ("run page on a phone", PHONE)):
+            ctx = await browser.new_context(viewport={"width": width, "height": height})
+            page = await ctx.new_page()
+            try:
+                await page.goto(f"{APP}/runs/{run_id}", wait_until="domcontentloaded")
+                card = page.locator("section[aria-label='Waiting for a person']").first
+                await card.wait_for(timeout=30_000)
+                problems += [f"{where}: {p}" for p in await _asked_as_written(card)]
+            finally:
+                await ctx.close()
+    except Exception as e:
+        problems.append(f"{type(e).__name__}: {str(e).splitlines()[0][:160]}")
+    finally:
+        if run_id:
+            try:
+                api(f"/api/orchestrations/runs/{run_id}/cancel", "POST")
+            except Exception:
+                pass
+        drop_fixture(oid)
+    if problems:
+        raise AssertionError("; ".join(problems))
+    return ("a drafted value shows as written, its marks and lines kept, beside the author's bold word: in the "
+            "editor's card, on the run page and on a phone")
+
+
 def branch_orchestration(oid: str) -> dict:
     """A Print, an If/Else that always takes its true road, a Print on each road: one is never reached (M3a-2)."""
     s = lambda k: f"{oid}_{k}"  # noqa: E731
