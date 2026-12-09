@@ -72,6 +72,8 @@ class TransitionContext:
     #: item, not another pass at the last output (F767).
     loop_for_each: bool = False
     loop_item: Any = None
+    #: The state key the loop wrote that item to: a step naming it has chosen what it reads (F1805).
+    loop_item_key: str | None = None
 
     # Human-specific
     human_response_key: str | None = None
@@ -875,6 +877,13 @@ def build_origin_aware_context(
         sections.append(conversation)
 
     # ------------------------------------------------------------------
+    # Section: THIS ITERATION'S ITEM (a for-each loop's body, every iteration)
+    # ------------------------------------------------------------------
+    item_block = _loop_item_block(step, engine, transition) if for_each else ""
+    if item_block:
+        sections.append(item_block)
+
+    # ------------------------------------------------------------------
     # Section: WHY YOU ARE RUNNING AGAIN (any re-run, any origin)
     # ------------------------------------------------------------------
     if is_rerun:
@@ -896,7 +905,8 @@ def build_origin_aware_context(
                 "## WHY YOU ARE RUNNING AGAIN",
                 f"This loop runs this step once for each item of a list "
                 f"(iteration {transition.loop_iteration} of {transition.loop_total}). "
-                f"This iteration's item is: {_item_text(transition.loop_item)}",
+                + ("This iteration's item is above." if item_block
+                   else f"This iteration's item is: {_item_text(transition.loop_item)[:_ITEM_LINE]}"),
             ]
         elif transition.origin_type == "loop":
             iter_str = (
@@ -1175,14 +1185,48 @@ def build_origin_aware_context(
     return prompt, system_prompt_extra, system_prompt_prefix
 
 
+#: What a re-run's one line holds of an item the step reads for itself.
+_ITEM_LINE = 500
+
+
 def _item_text(item: Any) -> str:
     """A for-each item as the prompt names it: text as written, anything else as JSON."""
     if isinstance(item, str):
         return item
     try:
-        return json.dumps(item, ensure_ascii=False, default=str)[:500]
+        return json.dumps(item, ensure_ascii=False, default=str)
     except (TypeError, ValueError):
-        return str(item)[:500]
+        return str(item)
+
+
+def _loop_item_block(step: "StepConfig", engine: "OrchestrationEngine", transition: TransitionContext) -> str:
+    """A for-each loop's item for a body step that reads none of it (F1805), on every iteration.
+
+    Such a step has only the run's own input to go on: a Tool step with no prompt had its call written by a model that
+    never saw the email it was sending. A step that names the item, or a part of it, has chosen what it reads, so it
+    gets no second copy. The item comes whole, up to what an input key holds, as a cut draft would be sent cut. A
+    model step that works from another step's answer gets a short copy: a loop over long documents that writes a
+    headline from each summary should not pay for each document twice.
+    """
+    from core.step_refs import for_prompt, is_ref
+
+    from .state_reads import prompt_reads
+
+    kind = getattr(step.type, "value", step.type)
+    reads = prompt_reads({"type": kind, "prompt_template": step.prompt_template}) | set(step.input_keys or [])
+    if transition.loop_item_key in reads:
+        return ""
+    answers = {s.output_key for s in engine.step_map.values() if s.output_key}
+    cap = _input_share() if kind == "tool" or not reads & answers else INPUT_KEY_MIN
+    item = transition.loop_item
+    if is_ref(item):
+        text = for_prompt(item, cap)
+    else:
+        text = _item_text(item)
+        if len(text) > cap:
+            from .summarizer import smart_truncate
+            text = smart_truncate(text, cap)
+    return f"## THIS ITERATION'S ITEM\n{text}"
 
 
 #: What "Conversation so far" may cost a prompt: per message, and in all.

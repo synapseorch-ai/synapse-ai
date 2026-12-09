@@ -14,6 +14,8 @@ here, in code, so a person's write gets them as an agent's does:
   A claim never bumps the version, so claiming a card does not make the claimer's own read stale.
 * **Leases.** A claim holds until `claim_expires_at`; past it the card reads as open and anyone may claim it, so a
   crashed run frees its cards with nothing to sweep. The holder renews; its turn's end releases.
+* **Waiting for a person.** A run that stops to ask keeps the tasks it took until it ends, however long the answer
+  takes (`hold_for_run`, F1817): open again, they would be started a second time while the first answer waits.
 * **History.** Every change is a `board_card_events` row with the changed fields before and after; comments only
   append; nothing here deletes a card, and a person can undo a change (`undo`).
 * **Provenance and taint.** Every write is stamped with who made it (agent, run, conversation, person) and when,
@@ -72,6 +74,11 @@ NAME_MAX = 120
 SHARED_PER_PRINCIPAL = 3
 #: How long a claim holds unless its holder renews it.
 LEASE = timedelta(minutes=10)
+#: How long a run that waits for a person keeps its tasks (F1817). Its end frees them; a year is only an end for a
+#: task every one of those missed.
+WAITING = timedelta(days=365)
+#: The step part of a run's own claim key, `run/*`: the run holds the task, and no one step does.
+_THE_RUN = "*"
 #: A closed card is archived after this (still readable, never in a digest).
 ARCHIVE_AFTER = timedelta(days=90)
 #: How long a change can be undone; the change rows go after it, comments and creations stay.
@@ -142,8 +149,7 @@ class StaleCard(BoardError):
 class CardHeld(BoardError):
     def __init__(self, card: "Card") -> None:
         self.card = card
-        until = card.claim_expires_at.strftime("%H:%M UTC") if card.claim_expires_at else "?"
-        super().__init__(f"Card {card.id} is held by {card.holder_label or card.holder_agent} until {until}. "
+        super().__init__(f"Card {card.id} is held by {card.holder_label or card.holder_agent} until {card.until}. "
                          "Pick another card, or leave this one to its holder.")
 
 
@@ -180,11 +186,16 @@ class Actor:
 @dataclass(frozen=True)
 class Holder:
     """Who holds a claim: an agent in one turn of work. `key` is the turn's — a workflow step's `run/step`, a
-    schedule firing's run id, a conversation's `session:<id>` — and `label` is how others are told who it is."""
+    schedule firing's run id, a conversation's `session:<id>` — and `label` is how others are told who it is.
+    `runs` is a workflow step's run and the runs it is nested in: a task one of those holds is open to this step."""
 
     agent: str
     key: str
     label: str = ""
+    runs: tuple[str, ...] = ()
+
+    def run_keys(self) -> list[str]:
+        return [f"{run}/{_THE_RUN}" for run in self.runs]
 
 
 @dataclass(frozen=True)
@@ -238,6 +249,15 @@ class Card:
     stage: str | None = None
     data: dict[str, Any] | None = None
     owner_id: str | None = None
+    #: Its claim outlasts any lease: its run waits, or waited, for a person, and keeps it until it ends (F1817).
+    for_run: bool = False
+
+    @property
+    def until(self) -> str:
+        """When its claim ends, as an agent is told."""
+        if self.for_run:
+            return "its run ends"
+        return self.claim_expires_at.strftime("%H:%M UTC") if self.claim_expires_at else "?"
 
     def held_by(self, holder: Holder | None) -> bool:
         return (holder is not None and self.status == "claimed"
@@ -281,11 +301,13 @@ def _board(row) -> Board:
                  created_at=_aware(row.created_at))
 
 
-def _card(row, now: datetime | None = None) -> Card:
+def _card(row, now: datetime | None = None, holder: Holder | None = None) -> Card:
+    """The card as it reads to `holder`: a task its own run holds is open to it."""
     now = now or _now()
     status, holder_agent, holder_key, holder_label = row.status, row.holder_agent, row.holder_key, row.holder_label
     expires = _aware(row.claim_expires_at)
-    if status == "claimed" and (expires is None or expires <= now):
+    if status == "claimed" and (expires is None or expires <= now
+                                or (holder is not None and holder_key in holder.run_keys())):
         status, holder_agent, holder_key, holder_label, expires = "open", None, None, None, None
     elif status != "claimed":
         holder_agent = holder_key = holder_label = None
@@ -297,6 +319,7 @@ def _card(row, now: datetime | None = None) -> Card:
         created_by=dict(row.created_by or {}), by_person=bool(row.by_person), run_id=row.run_id,
         tainted=bool(row.tainted), created_at=_aware(row.created_at), updated_at=_aware(row.updated_at),
         closed_at=_aware(row.closed_at), stage=row.stage, data=row.data, owner_id=row.owner_id,
+        for_run=expires is not None and expires > now + LEASE,
     )
 
 
@@ -641,15 +664,22 @@ def _live_now(model, now: datetime):
     return and_(model.status == "claimed", model.claim_expires_at > now)
 
 
-def _status_filter(model, statuses: tuple[str, ...], now: datetime):
+def _free(model, now: datetime, holder: Holder | None = None):
+    """A claim that does not keep `holder` off: it lapsed, or it is held for the run `holder` is a step of."""
+    parts = [model.claim_expires_at.is_(None), model.claim_expires_at <= now]
+    if holder is not None and holder.runs:
+        parts.append(model.holder_key.in_(holder.run_keys()))
+    return or_(*parts)
+
+
+def _status_filter(model, statuses: tuple[str, ...], now: datetime, holder: Holder | None = None):
     parts = []
     for status in statuses:
         if status == "open":
-            parts.append(or_(model.status == "open",
-                             and_(model.status == "claimed",
-                                  or_(model.claim_expires_at.is_(None), model.claim_expires_at <= now))))
+            parts.append(or_(model.status == "open", and_(model.status == "claimed", _free(model, now, holder))))
         elif status == "claimed":
-            parts.append(_live_now(model, now))
+            parts.append(and_(_live_now(model, now), model.holder_key.notin_(holder.run_keys()))
+                         if holder is not None and holder.runs else _live_now(model, now))
         elif status in ("done", "archived"):
             parts.append(model.status == status)
     return or_(*parts) if parts else model.status.in_(("open", "claimed"))
@@ -670,14 +700,15 @@ def _reading_order(model, run_id: str | None) -> list:
     return order
 
 
-async def get_card(card_id: str, *, now: datetime | None = None) -> Card | None:
+async def get_card(card_id: str, *, now: datetime | None = None, holder: Holder | None = None) -> Card | None:
+    """The card, as it reads to `holder` (an agent's turn) or to anyone."""
     from core.store import session
     from core.store.models import BoardCardDB
 
     async with session() as s:
         row = (await s.execute(select(BoardCardDB).where(
             BoardCardDB.tenant_id == get_tenant(), BoardCardDB.id == card_id))).scalars().first()
-    return _card(row, now) if row is not None else None
+    return _card(row, now, holder) if row is not None else None
 
 
 async def _card_by_key(board_id: str, key: str, by: Actor | None = None) -> Card | None:
@@ -702,8 +733,10 @@ async def _card_by_key(board_id: str, key: str, by: Actor | None = None) -> Card
 
 async def list_cards(board_ids: list[str], *, statuses: tuple[str, ...] = ("open", "claimed"),
                      kind: str | None = None, run_id: str | None = None, only_run: bool = False,
-                     query: str | None = None, limit: int = 50, now: datetime | None = None) -> list[Card]:
-    """Cards on `board_ids` in reading order (`run_id`'s first). `only_run` keeps that run's alone."""
+                     query: str | None = None, limit: int = 50, now: datetime | None = None,
+                     holder: Holder | None = None) -> list[Card]:
+    """Cards on `board_ids` in reading order (`run_id`'s first), as they read to `holder`. `only_run` keeps that
+    run's alone."""
     from core.store import session
     from core.store.models import BoardCardDB
 
@@ -712,7 +745,7 @@ async def list_cards(board_ids: list[str], *, statuses: tuple[str, ...] = ("open
     now = now or _now()
     stmt = select(BoardCardDB).where(
         BoardCardDB.tenant_id == get_tenant(), BoardCardDB.board_id.in_(board_ids),
-        _status_filter(BoardCardDB, statuses, now))
+        _status_filter(BoardCardDB, statuses, now, holder))
     if kind in KINDS:
         stmt = stmt.where(BoardCardDB.kind == kind)
     if only_run and run_id:
@@ -725,11 +758,11 @@ async def list_cards(board_ids: list[str], *, statuses: tuple[str, ...] = ("open
     stmt = stmt.order_by(*_reading_order(BoardCardDB, run_id)).limit(max(1, min(int(limit), 200)))
     async with session() as s:
         rows = (await s.execute(stmt)).scalars().all()
-    return [_card(r, now) for r in rows]
+    return [_card(r, now, holder) for r in rows]
 
 
 async def digest_cards(board_ids: list[str], *, run_id: str | None, per_board: int,
-                       now: datetime | None = None) -> DigestRows:
+                       now: datetime | None = None, holder: Holder | None = None) -> DigestRows:
     """Each board's open cards in reading order, at most `per_board` each, in one query (a window per board).
     A board with more than that is named in `more`."""
     from core.store import session
@@ -753,7 +786,7 @@ async def digest_cards(board_ids: list[str], *, run_id: str | None, per_board: i
         if position > per_board:
             out.more.add(row.board_id)
             continue
-        out.cards.setdefault(row.board_id, []).append(_card(row, now))
+        out.cards.setdefault(row.board_id, []).append(_card(row, now, holder))
     return out
 
 
@@ -861,7 +894,7 @@ def _held_clause(model, holder: Holder | None, now: datetime):
     """The card is not held by anyone else right now. A person (no holder) is never held off."""
     if holder is None:
         return true()
-    return or_(model.status != "claimed", model.claim_expires_at.is_(None), model.claim_expires_at <= now,
+    return or_(model.status != "claimed", _free(model, now, holder),
                and_(model.holder_key == holder.key, model.holder_agent == holder.agent))
 
 
@@ -888,7 +921,7 @@ async def _write(card_id: str, where: list, values: dict[str, Any],
 
 async def _explain(card_id: str, holder: Holder | None, version: int | None) -> BoardError:
     """Why a write's WHERE did not hold, read back."""
-    card = await get_card(card_id)
+    card = await get_card(card_id, holder=holder)
     if card is None:
         return NoSuchCard(f"There is no card {card_id}.")
     if card.status == "archived":
@@ -986,7 +1019,7 @@ async def update_card(card_id: str, *, version: int, by: Actor, holder: Holder |
     the holder's claim. `holder` None is a person, whom no claim holds off.
     """
     title, body, result, data = await _held_masked(title, body, result, data)
-    card = await get_card(card_id)
+    card = await get_card(card_id, holder=holder)
     if card is None:
         raise NoSuchCard(f"There is no card {card_id}.")
     if card.status == "archived":
@@ -1074,7 +1107,7 @@ async def claim(card_id: str, holder: Holder, *, by: Actor, lease: timedelta = L
     claim has expired, or it is already this holder's (then it is renewed). Whether it was newly claimed."""
     from core.store.models import BoardCardDB
 
-    card = await get_card(card_id)
+    card = await get_card(card_id, holder=holder)
     if card is None:
         raise NoSuchCard(f"There is no card {card_id}.")
     if card.kind == "note":
@@ -1091,8 +1124,7 @@ async def claim(card_id: str, holder: Holder, *, by: Actor, lease: timedelta = L
         return fresh or card, False
     seq = await _write(card_id, [
         BoardCardDB.kind == "task", BoardCardDB.status.in_(("open", "claimed")),
-        or_(BoardCardDB.status == "open", BoardCardDB.claim_expires_at.is_(None),
-            BoardCardDB.claim_expires_at <= now,
+        or_(BoardCardDB.status == "open", _free(BoardCardDB, now, holder),
             and_(BoardCardDB.holder_key == holder.key, BoardCardDB.holder_agent == holder.agent)),
     ], {"status": "claimed", "holder_agent": holder.agent, "holder_key": holder.key,
         "holder_label": holder.label or holder.agent, "claim_expires_at": until, "updated_at": now}, {
@@ -1144,9 +1176,13 @@ async def renew_holder(holder: Holder, *, lease: timedelta = LEASE, card_id: str
 
 
 async def release_holder(holder_key: str, *, agent: str | None = None, prefix: bool = False,
-                         why: str = "") -> int:
+                         why: str = "", run_id: str | None = None) -> int:
     """Release every claim held under `holder_key` (or, with `prefix`, under any key starting `holder_key/`: a
-    run's steps), each with a history row. What a turn's or a run's end calls; how many it released."""
+    run's steps), each with a history row. What a turn's or a run's end calls; how many it released.
+
+    `run_id` is a workflow step's run, which goes on without the step: each card is open to anyone, and keeps the
+    run's own key, with who held it, for `hold_for_run` to find should the run stop to ask a person. Another claim,
+    or a close, writes over it."""
     from core.store import session
     from core.store.models import BoardCardDB, BoardCardEventDB
 
@@ -1161,14 +1197,82 @@ async def release_holder(holder_key: str, *, agent: str | None = None, prefix: b
     async with session() as s:
         rows = (await s.execute(
             update(BoardCardDB).where(*where)
-            .values(status="open", holder_agent=None, holder_key=None, holder_label=None, claim_expires_at=None,
-                    event_seq=BoardCardDB.event_seq + 1, updated_at=now)
+            .values(status="open", claim_expires_at=None, event_seq=BoardCardDB.event_seq + 1, updated_at=now,
+                    **({"holder_key": f"{run_id}/{_THE_RUN}"} if run_id else
+                       {"holder_agent": None, "holder_key": None, "holder_label": None}))
             .returning(BoardCardDB.id, BoardCardDB.board_id, BoardCardDB.event_seq)
             .execution_options(synchronize_session=False))).all()
         for card_id, board_id, seq in rows:
             s.add(BoardCardEventDB(tenant_id=tenant, card_id=card_id, seq=int(seq), board_id=board_id,
                                    kind="released", by={"source": "engine"}, comment=why, created_at=now))
     return len(rows)
+
+
+async def hold_claims(holder_key: str, *, until: datetime, prefix: bool = False) -> int:
+    """Keep the claims `holder_key` still has in force until `until`: its turn stopped to ask a person, and goes on
+    under the same key once they answer (F1817). `prefix` is a run's steps, as `release_holder`'s. How many."""
+    from core.store import session
+    from core.store.models import BoardCardDB
+
+    if not holder_key:
+        return 0
+    match = (BoardCardDB.holder_key.startswith(f"{holder_key}/", autoescape=True) if prefix
+             else BoardCardDB.holder_key == holder_key)
+    async with session() as s:
+        result = await s.execute(
+            update(BoardCardDB).where(BoardCardDB.tenant_id == get_tenant(), match, _live_now(BoardCardDB, _now()))
+            .values(claim_expires_at=until).execution_options(synchronize_session=False))
+    return int(result.rowcount or 0)
+
+
+async def hold_for_run(run_id: str) -> int:
+    """Keep the tasks `run_id` took, now that it waits for a person (F1817): those a step of it left open, unless
+    someone else took or closed them since, and those the step that asks still holds. Each stays the run's until
+    `release_holder(run_id, prefix=True)` at its end, and is open to the run's own later steps. How many."""
+    from core.store import session
+    from core.store.models import BoardCardDB, BoardCardEventDB
+
+    if not run_id:
+        return 0
+    tenant, now = get_tenant(), _now()
+    kept = await hold_claims(run_id, until=now + WAITING, prefix=True)
+    async with session() as s:
+        rows = (await s.execute(
+            update(BoardCardDB)
+            .where(BoardCardDB.tenant_id == tenant, BoardCardDB.status == "open", BoardCardDB.kind == "task",
+                   BoardCardDB.holder_key == f"{run_id}/{_THE_RUN}")
+            .values(status="claimed", claim_expires_at=now + WAITING, event_seq=BoardCardDB.event_seq + 1,
+                    updated_at=now)
+            .returning(BoardCardDB.id, BoardCardDB.board_id, BoardCardDB.event_seq, BoardCardDB.holder_agent,
+                       BoardCardDB.holder_label)
+            .execution_options(synchronize_session=False))).all()
+        for card_id, board_id, seq, agent, label in rows:
+            s.add(BoardCardEventDB(tenant_id=tenant, card_id=card_id, seq=int(seq), board_id=board_id, kind="claimed",
+                                   by={"source": "engine", "agent": agent or "", "run": run_id,
+                                       "agent_name": (label or agent or "").split(" (workflow run ")[0]},
+                                   after={"holder": label or agent, "for_run": True}, created_at=now))
+    return kept + len(rows)
+
+
+async def _free_ended_runs(now: datetime) -> int:
+    """Free the tasks held for a run that is over or gone (F1817). A run's end frees its own; this is for an end
+    nobody told the boards of: Boards were off just then, or the run's record was deleted. How many."""
+    from core.orchestration.state import get_state_backend
+    from core.store import session
+    from core.store.models import BoardCardDB
+
+    # Longer than a lease or a scheduled question's day: only a run's.
+    held = select(BoardCardDB.holder_key).distinct().where(
+        BoardCardDB.tenant_id == get_tenant(), BoardCardDB.status == "claimed",
+        BoardCardDB.claim_expires_at > now + timedelta(days=2), BoardCardDB.holder_key.contains("/"))
+    async with session() as s:
+        keys = (await s.execute(held)).scalars().all()
+    freed = 0
+    for run_id in {key.rsplit("/", 1)[0] for key in keys}:
+        run = await get_state_backend().load(run_id)
+        if run is None or run.status in ("completed", "failed", "cancelled"):
+            freed += await release_holder(run_id, prefix=True, why="the run is over")
+    return freed
 
 
 async def add_comment(card_id: str, text: str, *, by: Actor, tainted: bool = False) -> CardEvent:
@@ -1248,12 +1352,17 @@ async def undo(card_id: str, seq: int, *, by: Actor) -> Card:
 
 async def sweep(*, now: datetime | None = None) -> tuple[int, int]:
     """Archive cards closed more than `ARCHIVE_AFTER` ago, and drop change rows older than `HISTORY_FOR`
-    (creations, comments and undos stay: they are what the card says). How many of each."""
+    (creations, comments and undos stay: they are what the card says). How many of each. Tasks still held for a run
+    that is over are freed first."""
     from core.store import session
     from core.store.models import BoardCardDB, BoardCardEventDB
 
     now = now or _now()
     tenant = get_tenant()
+    try:
+        await _free_ended_runs(now)
+    except Exception as exc:  # noqa: BLE001 — tried again at the next sweep; never the sweep's failure
+        logger.warning("tasks held for runs that are over were not freed: %s", exc)
     async with session() as s:
         archived = await s.execute(
             update(BoardCardDB).where(BoardCardDB.tenant_id == tenant, BoardCardDB.status == "done",

@@ -682,6 +682,10 @@ class OrchestrationEngine:
                                     run.shared_state.pop(HUMAN_CHANNEL_KEY, None)
                                 stamp()
                                 await state.checkpoint()
+                                # The tasks its steps took stay the run's while it waits (F1817): open again,
+                                # a schedule would start a second run on them.
+                                from core.boards import resolve as _board_resolve
+                                await _board_resolve.hold_for_run(run.run_id)
                                 if logger:
                                     logger.step_end(step.id, "paused")
                                     logger.run_end("paused")

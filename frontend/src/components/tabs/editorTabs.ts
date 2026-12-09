@@ -33,8 +33,9 @@ export interface EditorTabs {
     report: (now: { title: string; dirty: boolean; running: boolean; waiting: boolean; workflowId: string | null }) => void;
     /** The workflow the tab names is gone (deleted here or elsewhere). */
     gone: () => void;
-    /** A link the page opens as a tab: following it loses nothing, so it isn't asked about. */
-    isTabLink: (url: URL) => boolean;
+    /** A link the page opens as a tab: following it loses nothing, so it isn't asked about. Only from inside the page:
+     *  the same link in the bell or the help panel leaves it. */
+    isTabLink: (url: URL, link: Element) => boolean;
     /** Another tab holds unsaved work: leaving the page asks, as for this tab's own. */
     othersDirty?: boolean;
     /** The strip, drawn at the top of the editor and of the list. */

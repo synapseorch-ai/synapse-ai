@@ -206,14 +206,26 @@ async def workspace(server_module: Any) -> Workspace:
                      takes=takes)
 
 
+def _existing(state: dict) -> dict:
+    """On an update, what `get_orchestration` answered; {} otherwise."""
+    existing = _obj(state.get(EXISTING_KEY))
+    if isinstance(existing, dict) and isinstance(existing.get("orchestration"), dict):
+        existing = existing["orchestration"]
+    return existing if state.get("intent") == "update" and isinstance(existing, dict) else {}
+
+
+def read_workflow(state: dict) -> dict | None:
+    """On an update, the workflow this run has read, as it is saved; None before one is read."""
+    existing = _existing(state)
+    return existing if existing.get("id") else None
+
+
 def _base(state: dict) -> O.Plan | None:
     """On an update, the workflow as a Plan: what the planner's `edits` apply to."""
     from core.native_builder.compile import plan_from_workflow
 
-    existing = _obj(state.get(EXISTING_KEY))
-    if isinstance(existing, dict) and isinstance(existing.get("orchestration"), dict):
-        existing = existing["orchestration"]
-    if state.get("intent") != "update" or not isinstance(existing, dict) or not existing.get("steps"):
+    existing = _existing(state)
+    if not existing.get("steps"):
         return None
     try:
         return plan_from_workflow(existing)
@@ -1047,6 +1059,15 @@ def first_reads_kept_empty(plan: O.Plan) -> tuple[O.Plan, list[str]]:
     return out, notes
 
 
+#: An update with no workflow read (F1806): how to open the one to change. A plan not built yet is no workflow.
+NONE_OPEN = ("kind: an update needs the workflow to change, and none is open here. To change a saved workflow's steps, "
+             "finish with submit_change instead, one op, edit_steps, naming it: it is then read for you to plan its "
+             "update. Something new, or a plan not built yet, is kind create")
+#: An update of a workflow that was read and has no steps as a plan: opening it again would change nothing.
+NO_STEPS_TO_EDIT = ("kind: the open workflow has no steps that can be edited here, so plan it as a new one (kind "
+                    "create)")
+
+
 async def examine(raw: Any, server_module: Any, *, ws: Workspace | None = None, state: dict | None = None,
                   without: list[str] | None = None, alone: list[str] | None = None) -> Examined:
     """The planner's Plan held to every rule, as data: `errors` the planner can fix, `missing` the tools nothing here
@@ -1067,8 +1088,7 @@ async def examine(raw: Any, server_module: Any, *, ws: Workspace | None = None, 
     base = _base(state)
     if plan.kind == "update":
         if base is None:
-            return Examined(None, ["kind: an update needs the workflow to change; there is none open here, so plan "
-                                   "a new one (kind create)"])
+            return Examined(None, [NO_STEPS_TO_EDIT if read_workflow(state) is not None else NONE_OPEN])
         if plan.edits:
             edited, problems = apply_edits(base, plan.edits)
             if problems:
@@ -1810,6 +1830,8 @@ def _answers_read_past(plan: O.Plan, ws: Workspace, readers: set[str]) -> tuple[
 
 #: Said once a run (Naveen 11-05, F1402): a Tool step's argument that writes an object answer as text.
 _OBJECT_TEXT_SAID = "_object_text_said"
+#: That a plan whose workflow closes none of the tasks it takes went back once (F1818).
+TASK_LEFT_OPEN_SAID = "_task_left_open_said"
 
 
 def _objects_put_as_text(s: O.Step, plan: O.Plan, ws: Workspace) -> list[str]:
@@ -1940,6 +1962,19 @@ async def _rules(plan: O.Plan, ws: Workspace, state: dict, notes: list[str] | No
     # missing tool (F866b's invented "Board" provider; SAI2's review, 7).
     # When a board is the right thing at all (F1254): not for a hand-off, and never one nothing reads.
     errors += boards_rule.issues(plan)
+    # A workflow that runs while its board has an open task, and closes none (F1818): sent back once, then said on the
+    # card.
+    if left := boards_rule.left_open(plan):
+        if not state.get(TASK_LEFT_OPEN_SAID):
+            state[TASK_LEFT_OPEN_SAID] = True
+            errors.append("schedule: it runs while a board has an open task, and no step closes the one "
+                          f"step {left[0]} takes, so its next check would do the same task again. Have "
+                          f"{left[0]} answer the card's id with its other fields, and end with an agent step, by "
+                          "the same agent, that closes that card once the work is done (board_update, with what came "
+                          "of it)")
+        elif notes is not None:
+            notes.append("No step closes the task it takes, so its next check would do the same task again: close it "
+                         "on the board yourself, or ask for a step that closes it")
     if len([b for b in plan.boards if not b.yours]) > 1:
         # The build gives or makes one board itself (F1214): two new boards are one too many. Several boards already
         # here are the person's to give, and the card says where (F1736), never a plan refused for them.

@@ -711,7 +711,7 @@ class AgentStepExecutor:
             agent_log.close()
             if not parked:
                 from core.boards import resolve as _board_resolve
-                await _board_resolve.release(board_holder, settings=None, why="the step ended")
+                await _board_resolve.release(board_holder, settings=None, why="the step ended", run_id=run.run_id)
 
         if no_answer is not None and no_answer.get("why") == "no_finish" and step.finish_fallback is not None:
             # It answered in words after its reminder, and the step says what it ends with then (F958): code's object,
@@ -2886,6 +2886,7 @@ class LoopStepExecutor:
                         loop_total=total,
                         loop_for_each=bool(step.loop_over),
                         loop_item=run.shared_state.get(step.loop_item_key) if step.loop_over else None,
+                        loop_item_key=step.loop_item_key if step.loop_over else None,
                     )
 
                     # The run's cap and the host's gate (CAP1, F419), as before a

@@ -30,7 +30,8 @@ class BoardScope:
 
     `holder` is the turn's claim key: a workflow step's `run_id/step_id`, a schedule firing's run id. A claim is
     the turn's (Naveen at BOARD1a's plan): it is released when the turn ends, so a Parallel's branches claim
-    different cards and a later step claims again.
+    different cards and a later step claims again. A run that stops to ask a person is the exception (`hold_for_run`,
+    F1817): it keeps the tasks it took until it ends.
     """
 
     kind: str  # workflow | schedule
@@ -125,13 +126,21 @@ class TurnBoards:
         return board.board_id
 
 
+def _lineage(run_id: str | None) -> tuple[str, ...]:
+    """The run and the runs it is nested in, outermost first: a child's id is its parent's, `__`, and its own part
+    (`core/run_ids.py`). A step's id may hold `__` too, which only names a run that is not there."""
+    parts = str(run_id or "").split("__")
+    return tuple("__".join(parts[:n]) for n in range(1, len(parts) + 1)) if run_id else ()
+
+
 def _holder(scope: BoardScope | None, *, agent_id: str, agent_name: str, run_id: str | None,
             session_id: str) -> store.Holder:
     name = agent_name or agent_id
     if scope is not None and scope.kind == "workflow":
         key = scope.holder or f"{run_id or session_id}/step"
         step = key.rsplit("/", 1)[-1]
-        return store.Holder(agent=agent_id, key=key, label=f"{name} (workflow run {run_id}, step {step})")
+        return store.Holder(agent=agent_id, key=key, label=f"{name} (workflow run {run_id}, step {step})",
+                            runs=_lineage(run_id))
     if scope is not None and scope.kind == "schedule":
         key = scope.holder or str(run_id or session_id)
         return store.Holder(agent=agent_id, key=key, label=f"{name} (a scheduled run)")
@@ -140,9 +149,12 @@ def _holder(scope: BoardScope | None, *, agent_id: str, agent_name: str, run_id:
 
 async def turn_boards(*, agent: dict[str, Any], agent_id: str, source: str, run_id: str | None,
                       session_id: str, board_scope: "BoardScope | dict | None", settings: dict[str, Any],
-                      tools_override: Any, persist_turn: bool, visitor: Any) -> TurnBoards | None:
+                      tools_override: Any, persist_turn: bool, visitor: Any,
+                      resuming: bool = False) -> TurnBoards | None:
     """The boards this turn has, or None. The switch is asked first, so while Boards are off nothing here
-    touches the store. A store failure is a turn without boards and a warning, never a failed turn."""
+    touches the store. A store failure is a turn without boards and a warning, never a failed turn.
+
+    A turn that goes on after a person's answer (`resuming`) takes its claims back as a lease it renews (F1817)."""
     knobs = board_settings(settings)
     if not knobs.enabled:
         return None
@@ -173,9 +185,17 @@ async def turn_boards(*, agent: dict[str, Any], agent_id: str, source: str, run_
     if not boards:
         return None
     name = str(agent.get("name") or agent_id)
+    holder = _holder(scope, agent_id=agent_id, agent_name=name, run_id=run_id, session_id=session_id)
+    holding = False
+    if resuming:
+        try:
+            holding = await store.renew_holder(holder) > 0
+        except Exception as exc:  # noqa: BLE001 — its claims stay as they are, and its end releases them
+            logger.warning("board claims of %s not taken back: %s", holder.key, exc)
     return TurnBoards(
         boards=boards,
-        holder=_holder(scope, agent_id=agent_id, agent_name=name, run_id=run_id, session_id=session_id),
+        holder=holder,
+        holding=holding,
         actor=store.Actor(agent=agent_id, agent_name=name, run=run_id or "", session=session_id, source=source),
         run_id=run_id,
         max_open=knobs.max_open_cards,
@@ -183,15 +203,46 @@ async def turn_boards(*, agent: dict[str, Any], agent_id: str, source: str, run_
 
 
 async def release(holder_key: str, *, settings: dict[str, Any] | None, agent: str | None = None,
-                  prefix: bool = False, why: str = "") -> int:
+                  prefix: bool = False, why: str = "", run_id: str | None = None) -> int:
     """Release a finished turn's (or, with `prefix`, a finished run's) claims, while Boards are on. Never raises:
-    a claim it misses expires on its own. A visitor's turn holds none, so it asks nothing."""
+    a claim it misses expires on its own. A visitor's turn holds none, so it asks nothing. `run_id` is the run a
+    workflow's step ended in (`store.release_holder`)."""
     from core import visitor
 
     if not holder_key or visitor.current() is not None or not board_settings(settings).enabled:
         return 0
     try:
-        return await store.release_holder(holder_key, agent=agent, prefix=prefix, why=why)
+        return await store.release_holder(holder_key, agent=agent, prefix=prefix, why=why, run_id=run_id)
     except Exception as exc:  # noqa: BLE001 — the lease covers a release that did not happen
         logger.warning("board claims of %s not released (they expire on their own): %s", holder_key, exc)
+        return 0
+
+
+async def hold_for_run(run_id: str) -> int:
+    """Keep the tasks a workflow's run took while it waits for a person, until it ends (F1817). Never raises: a task
+    it misses is open again, as it was before the run took it."""
+    from core import visitor
+
+    if not run_id or visitor.current() is not None or not board_settings(None).enabled:
+        return 0
+    try:
+        return await store.hold_for_run(run_id)
+    except Exception as exc:  # noqa: BLE001 — a board never fails a run
+        logger.warning("the tasks run %s took are not held while it waits: %s", run_id, exc)
+        return 0
+
+
+async def hold_for_firing(holder_key: str) -> int:
+    """Keep what a scheduled agent's firing claimed while its question waits: as long as the question can be answered
+    (`APPROVAL_TTL`), so a claim nobody came back to lapses with it (F1817). Never raises."""
+    from core import visitor
+
+    if not holder_key or visitor.current() is not None or not board_settings(None).enabled:
+        return 0
+    from core.scheduler import APPROVAL_TTL
+
+    try:
+        return await store.hold_claims(holder_key, until=store._now() + APPROVAL_TTL)
+    except Exception as exc:  # noqa: BLE001 — a claim not held lapses on its lease
+        logger.warning("board claims of %s not held while its question waits: %s", holder_key, exc)
         return 0

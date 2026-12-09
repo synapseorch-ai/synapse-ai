@@ -17,14 +17,14 @@
  */
 
 import { CircleDot, Plus, X } from 'lucide-react';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { RunPage } from '@/components/runs/RunPage';
 import { OrchestrationTab, type EditorTabs } from '@/components/settings/OrchestrationTab';
 import {
-    MAX_TABS, NewTabMenu, TabStrip, TabSwitcher, closeChoices, restoreWorkflowTabs, useTabShortcuts, useWorkflowTabs,
-    type StripTab, type TabStatus, type TabsState, type WorkflowTab,
+    MAX_TABS, NewTabMenu, TabStrip, TabSwitcher, closeChoices, restoreWorkflowTabs, useLeavingLinks, useTabShortcuts,
+    useWorkflowTabs, type StripTab, type TabStatus, type TabsState, type WorkflowTab,
 } from '@/components/tabs';
 import { Button, ConfirmDialog, IconButton, Modal } from '@/components/ui';
 import type { DraftSnapshot } from '@/components/orchestration/use-draft-history';
@@ -131,6 +131,7 @@ export function WorkflowTabs({ initialOrchId, openSettings }: {
     // At the cap (F1354): the tab picked to make room, when it holds unsaved work and its discard waits for a yes.
     const [discarding, setDiscarding] = useState<WorkflowTab | null>(null);
     const shellRef = useRef<HTMLDivElement>(null);
+    const router = useRouter();
 
     const readWorkflows = useCallback(() => {
         fetch('/api/orchestrations').then(r => (r.ok ? r.json() : [])).then(list => {
@@ -227,6 +228,11 @@ export function WorkflowTabs({ initialOrchId, openSettings }: {
         window.addEventListener('beforeunload', handler);
         return () => window.removeEventListener('beforeunload', handler);
     }, [behindDirty]);
+    // A link to a run or a workflow opens a tab only from inside the page: the listener above is on its element.
+    const opensTab = (url: URL, link: Element) => !!shellRef.current?.contains(link) && tabLink(url) !== null;
+    // With a run in front no editor is drawn, so the page itself asks before a link leaves (F1821).
+    const [leaving, setLeaving] = useState<string | null>(null);
+    useLeavingLinks(front?.kind === 'run' && behindDirty, opensTab, setLeaving);
 
     /** A tab's name as the strip says it. */
     const tabName = useCallback((t: WorkflowTab) =>
@@ -364,7 +370,7 @@ export function WorkflowTabs({ initialOrchId, openSettings }: {
             if (front && now.title && now.title !== front.title) tabs.change(front.id, { title: now.title });
         },
         gone: () => { if (front) tabs.close(front.id); },
-        isTabLink: (url) => tabLink(url) !== null,
+        isTabLink: opensTab,
         othersDirty: behindDirty,
         strip,
         // The ask effect above reads the address once the kept tabs are read (F1403).
@@ -431,6 +437,18 @@ export function WorkflowTabs({ initialOrchId, openSettings }: {
                 title="Discard unsaved changes?"
                 description={<>Your changes to <strong>{discarding ? tabName(discarding) : 'this workflow'}</strong> have not
                     been saved. Closing it opens <strong>{asking ? tabName(asking.tab) : 'the workflow you asked for'}</strong>.</>}
+                confirmLabel="Discard changes"
+            />
+            <ConfirmDialog
+                open={leaving !== null}
+                onClose={() => setLeaving(null)}
+                onConfirm={() => {
+                    const href = leaving;
+                    setLeaving(null);
+                    if (href) router.push(href);
+                }}
+                title="Discard unsaved changes?"
+                description="A workflow open in another tab has changes that have not been saved."
                 confirmLabel="Discard changes"
             />
             <ConfirmDialog

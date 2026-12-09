@@ -47,6 +47,8 @@ export type Card = {
     holder_key: string | null;
     holder_label: string | null;
     claim_expires_at: string | null;
+    /** Its run stopped to ask a person and keeps the task until it ends, so there are no minutes to count. */
+    for_run?: boolean;
     created_by: Actor;
     by_person: boolean;
     run_id: string | null;
@@ -209,9 +211,11 @@ export function provenance(card: Card, currentRunId?: string | null, runs?: Reco
     return `${who} · ${shortDay(card.created_at)}`;
 }
 
-/** "held for 4 more minutes" while a claim is in force; '' otherwise. */
+/** "held for 4 more minutes" while a claim is in force, "held until its run ends" for a run that waits for a person;
+ *  '' otherwise. */
 export function heldFor(card: Card, now: number): string {
     if (card.status !== 'claimed' || !card.claim_expires_at) return '';
+    if (card.for_run) return 'held until its run ends';
     const left = Date.parse(card.claim_expires_at) - now;
     if (!Number.isFinite(left) || left <= 0) return '';
     const minutes = Math.max(1, Math.round(left / 60_000));
@@ -245,8 +249,9 @@ export function eventLine(event: CardEvent): string {
             const fields = Object.keys(after).filter(k => k in FIELD_WORDS).map(k => FIELD_WORDS[k]);
             return fields.length ? `${who} edited ${fields.join(' and ')}` : `${who} edited it`;
         }
-        case 'claimed': return `${who} claimed it`;
-        case 'released': return `${who}'s claim ended`;
+        case 'claimed': return (event.after ?? {}).for_run ? 'Kept while its run waits for a person' : `${who} claimed it`;
+        // The engine frees a claim when its turn or run ends: nobody's name is on that.
+        case 'released': return event.by?.person || event.by?.agent ? `${who}'s claim ended` : 'Its claim ended';
         case 'closed': {
             const after = event.after ?? {};
             if ('undoes' in after) return `${who} took back change ${String(after.undoes)}`;
@@ -317,6 +322,7 @@ export function dropAction(card: Card, column: Column): 'finish' | 'close' | 're
 /** "4 min left" while a claim is in force; '' otherwise (the sticky's short form of `heldFor`). */
 export function timeLeft(card: Card, now: number): string {
     if (card.status !== 'claimed' || !card.claim_expires_at) return '';
+    if (card.for_run) return 'until its run ends';
     const left = Date.parse(card.claim_expires_at) - now;
     if (!Number.isFinite(left) || left <= 0) return '';
     return `${Math.max(1, Math.round(left / 60_000))} min left`;

@@ -10,6 +10,7 @@ export { NewTabMenu, type PickableAgent } from "./NewTabMenu";
 export { TabSwitcher } from "./TabSwitcher";
 export { SideRail, type RailPanel } from "./SideRail";
 export { useTabShortcuts } from "./useTabShortcuts";
+export { useLeavingLinks } from "./useLeavingLinks";
 export { useTabStatus } from "./useTabStatus";
 export { MAX_PINS, restorePins, useChatTabs, type Pin, type SavedChatTabs } from "./useChatTabs";
 export { useWorkflowTabs, type AskAtCap, type FrontReport, type KeptTab } from "./useWorkflowTabs";

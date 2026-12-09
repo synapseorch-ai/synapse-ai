@@ -1,5 +1,5 @@
 {
- "commit": "be4592bbce6654c400aaf1de635efc4789f5cb6c",
+ "commit": "253323a9140879884ebcb5b3b15977d80143e202",
  "pages": [
   {
    "description": "AI automation without the surprises. Describe a recurring job in plain words, and get a workflow you can read, that runs the same way every time and checks with you before anything goes out.",
@@ -6824,7 +6824,7 @@
     },
     {
      "anchor": "loop",
-     "excerpt": "Runs a list of body steps repeatedly, then follows its Done path. Repeat - A fixed number of times — Loop count (default 3). - Once per item — Collection is an expression over state that yields a list, such as state.items. Before each iteration the item is written to Item key (default loopitem). A collection that isn't a list, or is empty, runs zero iterations with a warning. - While a condition…",
+     "excerpt": "Runs a list of body steps repeatedly, then follows its Done path. Repeat - A fixed number of times — Loop count (default 3). - Once per item — Collection is an expression over state that yields a list, such as state.items. Before each iteration the item is written to Item key (default loopitem). An Agent, LLM or Tool step in the body that doesn't read the item itself is given it anyway, so a step…",
      "heading": "Loop"
     },
     {

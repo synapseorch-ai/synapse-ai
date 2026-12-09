@@ -18,6 +18,7 @@ import { useBuilderShortcuts, useDraftHistory } from '../orchestration/use-draft
 import { EditorBoundary } from '../orchestration/EditorBoundary';
 import { readOrchestration, type ShapeNotes } from '../orchestration/readOrchestration';
 import type { EditorTabs } from '../tabs/editorTabs';
+import { useLeavingLinks } from '../tabs/useLeavingLinks';
 import { readWithStallTimeout } from '@/lib/sse';
 import { refusedAnswerMessage } from '@/lib/answers';
 import { failureReason, stepErrorsFrom } from '@/lib/runErrors';
@@ -716,22 +717,8 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
     // navigation once it has started, so the click is taken before it does.
     // Leaving the page loses every tab's draft, so unsaved work in another tab asks too (TABS1 v2).
     const leaveAsks = hasEdits || !!tabs?.othersDirty;
-    useEffect(() => {
-        if (!leaveAsks) return;
-        const onClick = (e: MouseEvent) => {
-            if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-            const link = (e.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
-            if (!link || link.target === '_blank' || link.hasAttribute('download')) return;
-            const url = new URL(link.href, window.location.href);
-            if (url.origin !== window.location.origin || url.pathname === window.location.pathname) return;
-            if (tabsRef.current?.isTabLink(url)) return;  // opens beside this tab: nothing is left behind
-            e.preventDefault();
-            e.stopPropagation();
-            setPendingLeave(() => () => router.push(url.pathname + url.search + url.hash));
-        };
-        document.addEventListener('click', onClick, true);
-        return () => document.removeEventListener('click', onClick, true);
-    }, [leaveAsks, router]);
+    useLeavingLinks(leaveAsks, (url, link) => !!tabs?.isTabLink(url, link),
+        href => setPendingLeave(() => () => router.push(href)));
 
     const backToList = useCallback(() => {
         abortRef.current?.abort();

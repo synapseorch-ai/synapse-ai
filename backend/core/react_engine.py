@@ -1736,7 +1736,8 @@ async def run_agent_step(
     _turn_boards = await _board_resolve.turn_boards(
         agent=active_agent, agent_id=agent_id_for_session, source=source, run_id=run_id,
         session_id=session_id, board_scope=board_scope, settings=current_settings,
-        tools_override=tools_override, persist_turn=persist_turn, visitor=_visitor_mod.current())
+        tools_override=tools_override, persist_turn=persist_turn, visitor=_visitor_mod.current(),
+        resuming=resume_state is not None)
     _board_names: frozenset = frozenset()
     if _turn_boards is not None:
         _board_tools = _board_tools_mod.build_tools(_turn_boards)
@@ -5342,6 +5343,11 @@ async def run_react_loop(request, server_module, should_stop=None, *,
         ):
             if event.get("type") == "human_input_required":
                 _parked = True
+                if board_scope is not None and event.get("kind") == "tool_approval":
+                    # A schedule's firing keeps what it claimed while its question waits (F1817).
+                    from core.boards import resolve as _board_resolve
+                    _scope = _board_resolve.BoardScope.of(board_scope)
+                    await _board_resolve.hold_for_firing(_scope.holder if _scope else "")
             if _inbox is not None and event.get("type") == "human_input_required":
                 # Parked: what its helpers sent and the turn has not answered stays
                 # with the question, for the resume to read (`_event_stream` parks it).
@@ -5371,7 +5377,7 @@ async def run_react_loop(request, server_module, should_stop=None, *,
             _helpers.redeliver(_inbox.conversation, _inbox.close())
         if not _parked:
             # The turn is over: what it claimed on a board is open for others again. A parked
-            # turn keeps its claims until they lapse (BOARD1a). Nothing while Boards are off.
+            # chat turn keeps its claims until they lapse (BOARD1a). Nothing while Boards are off.
             from core.boards import resolve as _board_resolve
             _scope = _board_resolve.BoardScope.of(board_scope)
             # A schedule's firing on the fleet's chat job holds its claims under the firing (BOARD1b).
