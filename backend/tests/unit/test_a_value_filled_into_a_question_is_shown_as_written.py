@@ -172,7 +172,10 @@ VALUES = SRC / "components" / "ui" / "markdownValues.ts"
 @pytest.fixture(scope="module")
 def drawn():
     """`drawn(text, parts)`: how the app's Markdown draws a question from its parts (`questionSource`, `asWritten`),
-    as the hast tree's filled spans, strong words, links and code; None when the parts are not used."""
+    as the hast tree's filled spans, strong words, links and code; None when the parts are not used.
+
+    Drawing needs the app's own Markdown packages (unified, remark), which a backend-only install doesn't have: a
+    case that draws is skipped there, saying so, while a case the parts are refused for runs everywhere."""
     exe = shutil.which("node")
     if exe is None:
         pytest.skip("node is not on PATH: the renderer is TypeScript")
@@ -180,13 +183,20 @@ def drawn():
     def run(text: str, parts) -> dict | None:
         program = f"""
 import * as M from {json.dumps(VALUES.as_uri())};
-import {{ unified }} from 'unified';
-import remarkParse from 'remark-parse';
-import remarkGfm from 'remark-gfm';
-import remarkRehype from 'remark-rehype';
 const q = M.questionSource({json.dumps(text)}, {json.dumps(parts)});
 let out = null;
 if (q) {{
+  let unified, remarkParse, remarkGfm, remarkRehype;
+  try {{
+    ({{ unified }} = await import('unified'));
+    remarkParse = (await import('remark-parse')).default;
+    remarkGfm = (await import('remark-gfm')).default;
+    remarkRehype = (await import('remark-rehype')).default;
+  }} catch (e) {{
+    if (e.code !== 'ERR_MODULE_NOT_FOUND') throw e;
+    console.log(JSON.stringify({{ missing: String(e.message).split('\\n')[0] }}));
+    process.exit(0);
+  }}
   const p = unified().use(remarkParse).use(remarkGfm).use(M.asWritten(q.values)).use(remarkRehype);
   const tree = await p.run(p.parse(q.source));
   out = {{ values: [], strong: [], hrefs: [], code: [] }};
@@ -207,7 +217,10 @@ console.log(JSON.stringify(out));
         done = subprocess.run([exe, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e",
                                program], capture_output=True, text=True, timeout=60, cwd=FRONTEND)
         assert done.returncode == 0, done.stderr[-3000:]
-        return json.loads(done.stdout)
+        got = json.loads(done.stdout)
+        if isinstance(got, dict) and "missing" in got:
+            pytest.skip(f"the app's Markdown packages are not installed (npm ci in frontend/): {got['missing']}")
+        return got
     return run
 
 
