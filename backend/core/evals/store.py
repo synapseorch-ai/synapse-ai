@@ -24,12 +24,13 @@ regression.
 """
 from __future__ import annotations
 
-import asyncio
 import copy
 import time
 import uuid
 from collections.abc import Callable
 from typing import Optional
+
+from core.loop_lock import LoopLock
 
 RUBRICS = "rubrics"
 SUITES = "eval_suites"
@@ -52,20 +53,11 @@ DEFAULT_SCALE = {"min": 0.0, "max": 10.0}
 #: genuine improvement becomes the new normal within a working day.
 DEFAULT_BASELINE_RUNS = 10
 
-#: Every write here, one at a time in this process (F1844). Each rubric, set and count is its own row, read and written
-#: in one step (`collections.update_item`): Postgres holds that across processes with a row lock, and this lock holds it
-#: on SQLite, which has none. One lock per running event loop: an asyncio lock belongs to the loop that first waits on
-#: it, and any other loop waiting on it is refused ("is bound to a different event loop"); `core.store.engine` keeps
-#: its first-use lock the same way (F1529).
-_held: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
-
-
-def _lock() -> asyncio.Lock:
-    global _held
-    loop = asyncio.get_running_loop()
-    if _held is None or _held[0] is not loop:
-        _held = (loop, asyncio.Lock())
-    return _held[1]
+#: Every write here, one at a time among this process's coroutines (one lock per running event loop, F1844). Each
+#: rubric, set and count is its own row, read and written in one step (`collections.update_item`): across processes
+#: that step is held only on Postgres, by its row lock; SQLite has none, so there only this lock holds it, in one
+#: process.
+_lock = LoopLock()
 
 
 async def _write_one(name: str, key: str, edit: Callable[[dict], dict], fresh: dict) -> dict:

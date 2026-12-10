@@ -20,7 +20,6 @@ conversation is `allowed_origins` — see `core.chat_widgets.origins`.
 """
 from __future__ import annotations
 
-import asyncio
 import time
 from collections.abc import Callable
 from typing import Optional
@@ -28,24 +27,15 @@ from typing import Optional
 from core.chat_widgets import branding as _branding
 from core.chat_widgets import origins as _origins
 from core import visitor as _visitor
+from core.loop_lock import LoopLock
 from core.widget_token import new_public_key
 
 _COLLECTION = "chat_widgets"
 
-#: Every write here, one at a time in this process (F1842). Each widget is its own row, locked from read to write
-#: (`collections.update_item`): what Postgres holds across processes, and what this lock holds on SQLite, where a
-#: row lock is a no-op. One lock per running event loop, kept as `core.store.engine` keeps its first-use lock (F1529):
-#: an asyncio lock belongs to the loop that first waits on it, and any other loop waiting on it (a second
-#: `asyncio.run`, a worker's loop) is refused with "is bound to a different event loop".
-_held: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
-
-
-def _lock() -> asyncio.Lock:
-    global _held
-    loop = asyncio.get_running_loop()
-    if _held is None or _held[0] is not loop:
-        _held = (loop, asyncio.Lock())
-    return _held[1]
+#: Every write here, one at a time among this process's coroutines (F1842; one lock per running event loop, F1844).
+#: Each widget is its own row, read and written in one step (`collections.update_item`): across processes that step is
+#: held only on Postgres, by its row lock; SQLite has none, so there only this lock holds it, in one process.
+_lock = LoopLock()
 
 #: Fallbacks for a widget the customer has not themed. Kept here rather than in
 #: the UI so the embed page and the settings screen cannot disagree.
