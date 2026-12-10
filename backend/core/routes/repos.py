@@ -57,6 +57,20 @@ async def change_repo(repo_id: str, change) -> dict | None:
         return await collections.update_item("repos", keys[0], change) if keys else None
 
 
+async def clear_repos(before_each) -> int:
+    """Every repo read now deleted, `before_each(repo)` called first for each (its code index dropped), and no other
+    (F1847): a repo added between this read and the delete is kept, its index with it. How many were deleted."""
+    from core.store import collections
+
+    async with _lock():
+        keyed = await collections.load_keyed("repos")
+        for _key, repo in keyed:
+            before_each(repo)
+        if keyed:
+            await collections.write_items("repos", delete_keys=[key for key, _repo in keyed])
+    return len(keyed)
+
+
 async def remove_repo(repo_id: str) -> bool:
     from core.store import collections
 

@@ -63,6 +63,18 @@ async def save_db_configs(configs: list[dict]):
     await collections.save("db_configs", configs)
 
 
+async def clear_db_configs() -> int:
+    """Every connection read now deleted, and no other (F1847): one added between this read and the delete is kept.
+    How many were deleted."""
+    from core.store import collections
+
+    async with _lock():
+        keys = [key for key, _config in await collections.load_keyed("db_configs")]
+        if keys:
+            await collections.write_items("db_configs", delete_keys=keys)
+    return len(keys)
+
+
 @router.get("/api/db-configs")
 async def get_db_configs():
     return await load_db_configs()
