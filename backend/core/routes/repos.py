@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, BackgroundTasks, Body
 from pydantic import BaseModel
 from core.models import Repo
 from core.config import load_settings
+from core.loop_lock import LoopLock
 
 
 class ReindexOptions(BaseModel):
@@ -19,18 +20,66 @@ async def load_repos() -> list[dict]:
     return await collections.load("repos")
 
 
+#: One repo write at a time among this process's coroutines (F1847). Each write is of one repo's row, which is keyed by
+#: its path: a write of the whole list put back every repo as the writer had read it, and the list is written by the
+#: screen's own read (GET /api/repos settles index statuses) and by the indexer as it runs, so a repo added, deleted
+#: or re-indexed meanwhile was undone. Across processes only Postgres's row lock holds an edit's read and write.
+_lock = LoopLock()
+
+
 async def save_repos(repos: list[dict]):
+    """Replace every repo with `repos`: for a seed or an import, never a door (it undoes whatever was saved since a
+    list read earlier); a door writes one repo (`put_repo`, `change_repo`, `remove_repo`)."""
     from core.store import collections
     await collections.save("repos", repos, key_field="path")
+
+
+async def _keys_of(repo_id: str) -> list[str]:
+    from core.store import collections
+    return [key for key, r in await collections.load_keyed("repos") if r.get("id") == repo_id]
+
+
+async def put_repo(repo: dict) -> None:
+    """Write one repo under its path, and no other; a row it had under another path is deleted in the same step."""
+    from core.store import collections
+
+    async with _lock():
+        stale = [k for k in await _keys_of(repo["id"]) if k != str(repo.get("path"))]
+        await collections.write_items("repos", {str(repo.get("path")): repo}, stale)
+
+
+async def change_repo(repo_id: str, change) -> dict | None:
+    """`change(stored)` over one repo, read and written in one step; None (nothing written) when it is gone."""
+    from core.store import collections
+
+    async with _lock():
+        keys = await _keys_of(repo_id)
+        return await collections.update_item("repos", keys[0], change) if keys else None
+
+
+async def remove_repo(repo_id: str) -> bool:
+    from core.store import collections
+
+    async with _lock():
+        keys = await _keys_of(repo_id)
+        if keys:
+            await collections.write_items("repos", delete_keys=keys)
+        return bool(keys)
 
 @router.get("/api/repos")
 async def get_repos():
     repos = await load_repos()
 
+    # What this read settles is written back field by field, each repo on its own (F1847): never the list as read.
+    settled: dict[str, dict] = {}
+
+    def note(repo: dict, **fields) -> None:
+        repo.update(fields)
+        settled.setdefault(repo["id"], {}).update(fields)
+
     if load_settings().get("embed_code", False):
         try:
             from services.code_indexer import get_index_status, _active_threads
-            updated = False
             for r in repos:
                 if r.get("status") in ("indexing", "stopping"):
                     # Check whether the background thread is still alive.
@@ -38,22 +87,18 @@ async def get_repos():
                     # repo left in "indexing" / "stopping" is a stale artifact.
                     thread = _active_threads.get(r["id"])
                     if not thread or not thread.is_alive():
-                        r["status"] = "stopped"
-                        updated = True
+                        note(r, status="stopped")
                     else:
                         # Thread alive — just refresh the live chunk count
                         stats = get_index_status(r["id"])
                         if stats["count"] != r.get("file_count", 0):
-                            r["file_count"] = stats["count"]
-                            updated = True
+                            note(r, file_count=stats["count"])
                     continue
 
                 stats = get_index_status(r["id"])
                 if stats["status"] == "indexed":
                     if r.get("status") != "indexed" or r.get("file_count") != stats["count"]:
-                        r["status"] = "indexed"
-                        r["file_count"] = stats["count"]
-                        updated = True
+                        note(r, status="indexed", file_count=stats["count"])
                 elif stats["status"] == "error":
                     msg = stats.get("message", "")
                     # Preserve "indexed" status only through transient connection
@@ -63,24 +108,18 @@ async def get_repos():
                     if r.get("status") not in ("error",) and not (
                         r.get("status") == "indexed" and is_connection_exhaustion
                     ):
-                        r["status"] = "error"
-                        r["error_message"] = msg
-                        updated = True
-            if updated:
-                await save_repos(repos)
+                        note(r, status="error", error_message=msg)
         except ImportError:
             pass
     else:
         # embed_code is off — reset any repos previously poisoned with "error"
         # (from a failed DB connection) back to "pending".
-        updated = False
         for r in repos:
             if r.get("status") == "error":
-                r["status"] = "pending"
-                updated = True
-        if updated:
-            await save_repos(repos)
+                note(r, status="pending")
 
+    for repo_id, fields in settled.items():
+        await change_repo(repo_id, lambda stored, fields=fields: {**stored, **fields})
     return repos
 
 @router.post("/api/repos")
@@ -88,8 +127,7 @@ async def create_repo(repo: Repo, background_tasks: BackgroundTasks):
     repos = await load_repos()
     for i, r in enumerate(repos):
         if r["id"] == repo.id:
-            repos[i] = repo.dict()
-            await save_repos(repos)
+            await put_repo(repo.dict())
             try:
                 import core.server as _server
                 await _server.restart_filesystem_mcp()
@@ -97,8 +135,7 @@ async def create_repo(repo: Repo, background_tasks: BackgroundTasks):
                 print(f"Warning: Failed to restart filesystem MCP after repo update: {e}")
             return repo
 
-    repos.append(repo.dict())
-    await save_repos(repos)
+    await put_repo(repo.dict())
 
     try:
         import core.server as _server
@@ -111,11 +148,7 @@ async def create_repo(repo: Repo, background_tasks: BackgroundTasks):
     if os.path.isdir(real_path) and load_settings().get("embed_code", False):
         try:
             from services.code_indexer import run_index
-            for r in repos:
-                if r["id"] == repo.id:
-                    r["status"] = "indexing"
-                    break
-            await save_repos(repos)
+            await change_repo(repo.id, lambda stored: {**stored, "status": "indexing"})
             background_tasks.add_task(run_index, repo.id, real_path, repo.included_patterns, repo.excluded_patterns)
         except ImportError:
             pass
@@ -124,12 +157,9 @@ async def create_repo(repo: Repo, background_tasks: BackgroundTasks):
 
 @router.delete("/api/repos/{repo_id}")
 async def delete_repo(repo_id: str):
-    repos = await load_repos()
-    # Only a repo that is there is removed, and only its index dropped (F1480).
-    if not any(r["id"] == repo_id for r in repos):
+    # Only a repo that is there is removed, and only its index dropped (F1480); only its row (F1847).
+    if not await remove_repo(repo_id):
         raise HTTPException(status_code=404, detail="Repo not found")
-    repos = [r for r in repos if r["id"] != repo_id]
-    await save_repos(repos)
 
     # Remove deleted repo from all agents' repos list
     try:
@@ -178,14 +208,10 @@ async def reindex_repo(repo_id: str, background_tasks: BackgroundTasks,
     if not os.path.isdir(real_path):
         raise HTTPException(status_code=400, detail=f"Repo path does not exist: {repo.get('path')}")
 
-    # Set status
+    # Set status, on this repo's row only (F1847)
     repo["status"] = "indexing"
     repo["error_message"] = None  # Clear any previous error
-    for i, r in enumerate(repos):
-        if r["id"] == repo_id:
-            repos[i] = repo
-            break
-    await save_repos(repos)
+    await change_repo(repo_id, lambda stored: {**stored, "status": "indexing", "error_message": None})
 
     # Run in background
     try:
@@ -198,7 +224,8 @@ async def reindex_repo(repo_id: str, background_tasks: BackgroundTasks,
                 f"Install the correct version into the backend venv: "
                 f"pip install 'cocoindex>=0.3.30,<1.0' psycopg, then restart Synapse."
             )
-            await save_repos(repos)
+            await change_repo(repo_id, lambda stored: {**stored, "status": "error",
+                                                       "error_message": repo["error_message"]})
             raise HTTPException(
                 status_code=500,
                 detail=f"CocoIndex not available: {detail}. "
@@ -213,7 +240,7 @@ async def reindex_repo(repo_id: str, background_tasks: BackgroundTasks,
         print("Indexer unavailable:", e)
         repo["status"] = "error"
         repo["error_message"] = f"Indexer import failed: {e}"
-        await save_repos(repos)
+        await change_repo(repo_id, lambda stored: {**stored, "status": "error", "error_message": repo["error_message"]})
         raise HTTPException(status_code=500, detail=f"Indexer service not available: {e}")
 
     return {"status": "indexing_started", "full_reindex": opts.full_reindex}
@@ -238,10 +265,6 @@ async def stop_index_repo(repo_id: str):
     # If a live thread was signalled, mark "stopping" (thread will set "stopped" when done).
     # If no thread is alive (e.g. after a backend restart), mark "stopped" immediately.
     new_status = "stopping" if was_running else "stopped"
-    for i, r in enumerate(repos):
-        if r["id"] == repo_id:
-            repos[i]["status"] = new_status
-            break
-    await save_repos(repos)
+    await change_repo(repo_id, lambda stored: {**stored, "status": new_status})
 
     return {"status": new_status, "was_running": was_running}

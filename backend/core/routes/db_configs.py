@@ -5,6 +5,7 @@ import asyncio
 import os
 from datetime import datetime
 from fastapi import APIRouter, HTTPException
+from core.loop_lock import LoopLock
 from core.models import DBConfig
 
 router = APIRouter()
@@ -49,7 +50,15 @@ async def load_db_configs() -> list[dict]:
     return await collections.load("db_configs")
 
 
+#: One write at a time to the database connections among this process's coroutines (F1847). Each write is of one
+#: connection's row: a write of the whole list put back every connection as the writer had read it, so a connection
+#: added, changed or deleted while another was saved, or while a schema read took its seconds, was undone.
+_lock = LoopLock()
+
+
 async def save_db_configs(configs: list[dict]):
+    """Replace every connection with `configs`: for a seed or an import, never a door (it undoes whatever was saved
+    since a list read earlier); a door writes one connection's row."""
     from core.store import collections
     await collections.save("db_configs", configs)
 
@@ -61,23 +70,30 @@ async def get_db_configs():
 
 @router.post("/api/db-configs")
 async def create_db_config(config: DBConfig):
-    configs = await load_db_configs()
-    for i, c in enumerate(configs):
-        if c["id"] == config.id:
-            configs[i] = config.dict()
-            await save_db_configs(configs)
-            return config
-    configs.append(config.dict())
-    await save_db_configs(configs)
+    """Make a connection, or save one over the one with its id: only its row (F1847)."""
+    from core.store import collections
+
+    async with _lock():
+        await collections.put_item("db_configs", config.id, config.dict())
     return config
 
 
 @router.delete("/api/db-configs/{config_id}")
 async def delete_db_config(config_id: str):
-    configs = await load_db_configs()
-    configs = [c for c in configs if c["id"] != config_id]
-    await save_db_configs(configs)
+    from core.store import collections
+
+    async with _lock():
+        await collections.delete_item("db_configs", config_id)
     return {"status": "success"}
+
+
+async def _settle(config_id: str, fields: dict) -> None:
+    """A schema read's outcome over the connection as stored now, its row only (F1847): the read takes seconds, and a
+    save or a delete of the connection meanwhile is kept (a deleted one is not brought back)."""
+    from core.store import collections
+
+    async with _lock():
+        await collections.update_item("db_configs", config_id, lambda stored: {**stored, **fields})
 
 
 @router.post("/api/db-configs/{config_id}/refresh-schema")
@@ -101,12 +117,7 @@ async def refresh_db_schema(config_id: str):
         config["status"] = "connected"
         config["error_message"] = None
         config["last_tested"] = datetime.utcnow().isoformat()
-
-        for i, c in enumerate(configs):
-            if c["id"] == config_id:
-                configs[i] = config
-                break
-        await save_db_configs(configs)
+        await _settle(config_id, {k: config[k] for k in ("schema_info", "status", "error_message", "last_tested")})
 
         return {"status": "connected", "schema_info": schema_info}
 
@@ -114,11 +125,6 @@ async def refresh_db_schema(config_id: str):
         config["status"] = "error"
         config["error_message"] = str(e)
         config["last_tested"] = datetime.utcnow().isoformat()
-
-        for i, c in enumerate(configs):
-            if c["id"] == config_id:
-                configs[i] = config
-                break
-        await save_db_configs(configs)
+        await _settle(config_id, {k: config[k] for k in ("status", "error_message", "last_tested")})
 
         raise HTTPException(status_code=400, detail=str(e))

@@ -36,6 +36,8 @@ from pathlib import Path
 
 import yaml
 
+from core.loop_lock import LoopLock
+
 logger = logging.getLogger(__name__)
 
 SKILL_TOOL_NAME = "load_skill"
@@ -97,9 +99,42 @@ async def load_library() -> list[dict]:
     return await collections.load("skills")
 
 
+#: One library write at a time among this process's coroutines (F1847). Each write is of one skill's row: a write of
+#: the whole library put back every skill as the writer had read it, so a skill made, changed or deleted meanwhile (on
+#: the Skills screen, by Synapse AI) was undone.
+_lock = LoopLock()
+
+
 async def save_library(items: list[dict]) -> None:
+    """Replace the whole library with `items`: for a seed or an import, never a door. It deletes every skill `items`
+    lacks, so a library read earlier undoes whatever was saved since; a door writes one skill (`put_library_skill`,
+    `delete_from_library`)."""
     from core.store import collections
     await collections.save("skills", items)
+
+
+async def _key_of(name: str) -> str | None:
+    """The key a library skill is stored under: its name, or its place for one written without an id."""
+    from core.store import collections
+
+    return next((key for key, item in await collections.load_keyed("skills")
+                 if (item.get("name") or item.get("id")) == name), None)
+
+
+async def put_library_skill(document: dict, *, only_new: bool = False, only_existing: bool = False) -> bool:
+    """Write one library skill, and no other. `only_new` writes it only when there is none by that name,
+    `only_existing` only when there is one (an edit never brings back a skill deleted meanwhile); False when nothing
+    was written."""
+    from core.store import collections
+
+    async with _lock():
+        key = await _key_of(document["name"])
+        if only_new:
+            return key is None and await collections.add_item("skills", document["id"], document)
+        if only_existing:
+            return key is not None and await collections.update_item("skills", key, lambda _stored: document) is not None
+        await collections.put_item("skills", key or document["id"], document)
+        return True
 
 
 # ── disk (read-only) ─────────────────────────────────────────────────────────
@@ -397,13 +432,14 @@ async def delete_from_library(name: str) -> dict:
     """Take a skill out of the library, once, for every door (the Skills screen, Synapse AI's change; F1266): the
     skill as it was, for an undo. A disk skill is the folder's, and `NotInLibrary` says so. Agents that select it keep
     the name and load nothing until it is back."""
+    from core.store import collections
+
     name = normalize_name(name)
-    library = await load_library()
     gone = await get_library_skill(name)
-    remaining = [item for item in library if (item.get("name") or item.get("id")) != name]
-    if gone is None or len(remaining) == len(library):
-        raise NotInLibrary(NOT_IN_LIBRARY)
-    await save_library(remaining)
+    async with _lock():
+        key = await _key_of(name)
+        if gone is None or key is None or not await collections.delete_item("skills", key):
+            raise NotInLibrary(NOT_IN_LIBRARY)
     return gone
 
 

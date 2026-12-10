@@ -447,16 +447,11 @@ def drop_index(repo_id: str):
 
 
 async def _write_repo_status(repo_id: str, fields: dict) -> None:
-    from core.store import collections
+    """`fields` over this repo's row only (F1847): the whole list written from here put back every other repo as read,
+    while the screen and its own reads write them too. Nothing when the repo was deleted meanwhile."""
+    from core.routes.repos import change_repo
 
-    repos = await collections.load("repos")
-    for r in repos:
-        if r.get("id") == repo_id:
-            r.update(fields)
-            break
-    else:
-        return
-    await collections.save("repos", repos, key_field="path")
+    await change_repo(repo_id, lambda stored: {**stored, **fields})
 
 
 def _count_embedded(model: str, texts: list[str]) -> None:
