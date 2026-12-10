@@ -201,6 +201,10 @@ def test_the_screen_names_the_copy_it_read_and_takes_one_save_at_a_time():
     assert len(re.findall(r"read\.current = ", src)) == 4
     assert len(re.findall(r"read\.current = (rubric|suite)\?\.etag;\s*setDraft\(fresh\(\)\);", src)) == 2
     assert len(re.findall(r"const read = useRef\((rubric|suite)\?\.etag\);", src)) == 2
+    # Cancel waits while a save is out: made again mid-save, the draft would be the copy from before the save while the
+    # editor named the one it made (`ui-smoke evalscancelwaits` holds it in a browser).
+    assert len(re.findall(r'<Button variant="ghost" disabled=\{busy\}', src)) == 2
+    assert len(re.findall(r"const reopen = \(\) => \{\s*if \(saving\.current\) return;", src)) == 2
     # "Load the saved copy" reopens the open editor on what is stored.
     assert re.search(r"key=\{openRubric \? `\$\{openRubric\.id\}:\$\{openRubric\.version\}:\$\{reseed\}`", src)
     assert re.search(r"key=\{openSuite \? `\$\{openSuite\.id\}:\$\{reseed\}`", src)

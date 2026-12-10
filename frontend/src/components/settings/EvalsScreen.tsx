@@ -409,8 +409,11 @@ function RubricDetail({
     // A save refused as made from an older copy (F1845): the draft stays until "Load the saved copy".
     const [refused, setRefused] = useState(false);
     // Cancel makes the draft again from the copy shown, so that copy is the one its next save names; after a refusal
-    // that copy is out of date, so Cancel loads the saved one.
+    // that copy is out of date, so Cancel loads the saved one. Never while a save is out (F1845): the draft would be
+    // the copy from before the save while the editor named the copy the save made, and its next save would quietly
+    // put back what had just been saved.
     const reopen = () => {
+        if (saving.current) return;
         if (refused) {
             void onLoadSaved();
             return;
@@ -821,7 +824,7 @@ function RubricDetail({
                             {busy ? "Saving…" : "Save rubric"}
                         </Button>
                         {/* A new rubric is dropped; a saved one goes back to what was saved. */}
-                        <Button variant="ghost" onClick={() => (rubric ? reopen() : onCancelNew())}>
+                        <Button variant="ghost" disabled={busy} onClick={() => (rubric ? reopen() : onCancelNew())}>
                             Cancel
                         </Button>
                     </div>
@@ -878,8 +881,10 @@ function SetDetail({
     const saving = useRef(false);
     // As the rubric editor's (F1845): a refused save keeps the draft and the suggestions until "Load the saved copy".
     const [refused, setRefused] = useState(false);
-    // As the rubric editor's Cancel: the draft and the copy its save names, both from the set as shown.
+    // As the rubric editor's Cancel: the draft and the copy its save names, both from the set as shown; never while a
+    // save is out.
     const reopen = () => {
+        if (saving.current) return;
         if (refused) {
             void onLoadSaved();
             return;
@@ -1231,7 +1236,8 @@ function SetDetail({
                             {busy ? "Saving…" : "Save set"}
                         </Button>
                         {/* A new set is dropped; a saved one goes back to what was saved. */}
-                        <Button variant="ghost" onClick={() => { setProposed(null); if (suite) reopen(); else onCancelNew(); }}>
+                        <Button variant="ghost" disabled={busy}
+                                onClick={() => { setProposed(null); if (suite) reopen(); else onCancelNew(); }}>
                             Cancel
                         </Button>
                     </div>

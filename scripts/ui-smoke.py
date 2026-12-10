@@ -9971,6 +9971,75 @@ async def check_evalsrefused(browser) -> str:
 
 
 @check
+async def check_evalscancelwaits(browser) -> str:
+    """Cancel waits while a save is out (F1845).
+
+    Save then Cancel before the save answered left the editor showing the copy from before the save while it named
+    the copy the save made, so its next save quietly put back what had just been saved. Each editor's Cancel is held
+    while its save is out, and the next save keeps what the first one wrote. The save is held two seconds by the test.
+    """
+    stamp = int(time.time())
+    oid = f"orch_uismoke_evc_{stamp}"
+    api("/api/orchestrations", "POST", print_orchestration(oid, f"ui-smoke cancel {stamp}"))
+    rubric = api("/api/rubrics", "POST", {"name": f"Smoke cancel rubric {stamp}", "criteria": [{"name": "Clear"}]})
+    suite = api("/api/evals/suites", "POST", {"name": f"Smoke cancel set {stamp}", "orchestration_id": oid,
+                                              "cases": [{"name": "one", "input": "Where is order 1042?", "notes": ""}]})
+    ctx = await browser.new_context(viewport={"width": WIDE[0], "height": WIDE[1]})
+    page = await ctx.new_page()
+
+    async def held(route):
+        if route.request.method == "PUT":
+            await asyncio.sleep(2.0)
+        await route.continue_()
+    await page.route(f"**/api/rubrics/{rubric['id']}", held)
+    await page.route(f"**/api/evals/suites/{suite['id']}", held)
+    bad: list[str] = []
+    try:
+        await page.goto(f"{APP}/evals", wait_until="domcontentloaded")
+        await page.get_by_text(f"Smoke cancel set {stamp}", exact=True).wait_for(timeout=30_000)
+        await asyncio.sleep(SETTLE)
+        detail = page.locator('section[aria-label="Detail"]')
+        for kind, label, save, stored in (
+                ("rubric", f"Smoke cancel rubric {stamp}", "Save rubric",
+                 lambda: next(r for r in api("/api/rubrics") if r["id"] == rubric["id"])),
+                ("set", f"Smoke cancel set {stamp}", "Save set",
+                 lambda: next(s for s in api("/api/evals/suites") if s["id"] == suite["id"]))):
+            await page.get_by_role("button", name=re.compile(f"^{re.escape(label)}")).click()
+            await asyncio.sleep(0.8)
+            renamed = f"Renamed {kind} {stamp}"
+            await detail.get_by_label("Name", exact=True).fill(renamed)
+            await detail.get_by_role("button", name=save).click()
+            await asyncio.sleep(0.4)
+            cancel = detail.get_by_role("button", name="Cancel", exact=True)
+            if not await cancel.is_disabled():
+                bad.append(f"the {kind}'s Cancel is open while its save is out")
+                await cancel.click()
+            await detail.get_by_role("button", name=save).wait_for(timeout=10_000)
+            for _ in range(20):
+                if not await detail.get_by_role("button", name=save).is_disabled():
+                    break
+                await asyncio.sleep(0.25)
+            await asyncio.sleep(0.8)
+            # The person saves again: what the first save wrote must stay.
+            await detail.get_by_role("button", name=save).click()
+            await asyncio.sleep(3.0)
+            if stored()["name"] != renamed:
+                bad.append(f"the {kind}'s next save put back what its save before wrote (stored name "
+                           f"{stored()['name']!r})")
+    finally:
+        await ctx.close()
+        for path in (f"/api/evals/suites/{suite.get('id')}", f"/api/rubrics/{rubric.get('id')}"):
+            try:
+                api(path, "DELETE")
+            except Exception:
+                pass
+        drop_fixture(oid)
+    if bad:
+        raise AssertionError("; ".join(bad))
+    return "each editor's Cancel waits while its save is out, and the next save keeps what the first wrote"
+
+
+@check
 async def check_plurals(browser) -> str:
     """Counts agree with their nouns and stamps are in the reader's time (F205).
 
