@@ -7,12 +7,13 @@ when a task drains (V10).
 """
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import logging
 import secrets as _secrets
 import time
 from typing import Any, AsyncIterator
+
+from core.loop_lock import LoopLock
 
 log = logging.getLogger("voice")
 
@@ -28,7 +29,8 @@ class VoiceHost:
     def __init__(self) -> None:
         self._key = _secrets.token_bytes(32)
         self._claimed: dict[str, float] = {}
-        self._calls_lock = asyncio.Lock()
+        # One call-record write at a time among this process's coroutines, on any event loop (F1847).
+        self._calls_lock = LoopLock()
 
     # ── Verification ─────────────────────────────────────────────────────────
 
@@ -174,30 +176,32 @@ class VoiceHost:
     # ── Call records (V31's recent calls, VOX1b's settlement) ────────────────
 
     async def save_call(self, record: dict) -> None:
+        """This call's row, then the oldest beyond `KEEP_CALLS` deleted by key (F1847): the whole list written back
+        from one read lost a call, or its segments, written meanwhile by another process."""
         from core.store import collections
-        async with self._calls_lock:
-            calls = [c for c in await collections.load("voice_calls") if c.get("id") != record["id"]]
-            calls.append(record)
-            calls.sort(key=lambda c: c.get("started_at") or "")
-            await collections.save("voice_calls", calls[-KEEP_CALLS:])
+        async with self._calls_lock():
+            await collections.put_item("voice_calls", record["id"], record)
+            calls = sorted(await collections.load_keyed("voice_calls"), key=lambda kc: kc[1].get("started_at") or "")
+            if len(calls) > KEEP_CALLS:
+                await collections.write_items("voice_calls", delete_keys=[k for k, _c in calls[:-KEEP_CALLS]])
 
     async def update_call(self, call_sid: str, changes: dict) -> dict | None:
         """Merge into a call's record: `segments`, `approvals` and `first_words_ms` are appended to, the rest
         replaced."""
         from core.store import collections
-        async with self._calls_lock:
-            calls = await collections.load("voice_calls")
-            record = next((c for c in calls if c.get("id") == call_sid), None)
-            if record is None:
-                return None
+
+        def merged(record: dict) -> dict:
             for key, value in changes.items():
                 if key in ("segments", "approvals", "first_words_ms"):
                     record[key] = list(record.get(key) or []) + list(value or [])
                 else:
                     record[key] = value
             record["seconds"] = sum(int(s.get("seconds") or 0) for s in record.get("segments") or [])
-            await collections.save("voice_calls", calls)
             return record
+
+        # This call's row, read and merged in the write's own step (F1847).
+        async with self._calls_lock():
+            return await collections.update_item("voice_calls", call_sid, merged)
 
     async def get_call(self, call_sid: str) -> dict | None:
         from core.store import collections
