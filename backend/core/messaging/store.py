@@ -82,6 +82,20 @@ async def _edit_channel(channel_id: str, edit) -> Optional[dict]:
         return await collections.update_item(_COLLECTION, channel_id, edit)
 
 
+async def set_channel_fields(channel_id: str, fields: dict) -> Optional[dict]:
+    """Only `fields`, written over one channel as stored, in one step (F1847): turning it on or off, or pausing it,
+    from a copy read before a slow call never puts back a rename or a setting saved meanwhile. None (nothing written,
+    never made again) when the channel was deleted meanwhile."""
+    now = _now()
+    return await _edit_channel(channel_id, lambda c: {**c, **fields, "updated_at": now})
+
+
+async def set_channel_credential(channel_id: str, key: str, value: str) -> Optional[dict]:
+    """One credential (a server-minted one: Telegram's webhook secret), written over the channel as stored and nothing
+    else of it (F1847). None when the channel was deleted meanwhile."""
+    return await _edit_channel(channel_id, lambda c: {**c, "credentials": {**(c.get("credentials") or {}), key: value}})
+
+
 # --------------------------------------------------------------------------- #
 # Channels
 # --------------------------------------------------------------------------- #
@@ -120,8 +134,12 @@ async def get_channels_for_agent(agent_id: str) -> list[dict]:
     ]
 
 
-async def save_channel(channel: dict) -> dict:
-    """Create or update a channel. Auto-assigns id and timestamps.
+async def save_channel(channel: dict, *, create: bool = False) -> Optional[dict]:
+    """Update a channel, or make one (`create`, or a channel with no id yet). Auto-assigns id and timestamps.
+
+    Only a create makes a channel (F1847): an update of one deleted since its copy was read writes nothing and is
+    None, never the channel made again. A write of a few fields goes through `set_channel_fields`, never a save of
+    the whole channel as read earlier.
 
     A caller that still hands in ``agent_id`` gets the join maintained for it:
     the assignment for the new agent is ensured, and — because that caller's
@@ -141,6 +159,7 @@ async def save_channel(channel: dict) -> dict:
     if not channel.get("id"):
         channel["id"] = f"chn_{uuid.uuid4().hex[:8]}"
         channel["created_at"] = now
+        create = True
 
     channel["updated_at"] = now
     # Set defaults
@@ -184,9 +203,11 @@ async def save_channel(channel: dict) -> dict:
             channel["agent_id"] = previous_agent_id
         return channel
 
-    # Only this channel's row (F1847).
+    # Only this channel's row (F1847), made only by a create.
     async with _lock():
-        await collections.change_item(_COLLECTION, channel["id"], over, channel)
+        written = await collections.change_item(_COLLECTION, channel["id"], over, channel if create else None)
+    if written is None:
+        return None
 
     # Mirror the legacy scalar into the join (see docstring).
     agent_id = channel.get("agent_id")

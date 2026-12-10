@@ -27,11 +27,11 @@ def _channel(channel_id: str, name: str) -> dict:
 async def test_a_channel_made_while_another_reports_its_status_is_kept(monkeypatch, by):
     from core.messaging import store
 
-    await store.save_channel(_channel("chn_harbor", "Harbor & Pine help"))
+    await store.save_channel(_channel("chn_harbor", "Harbor & Pine help"), create=True)
 
     async def another_made():
         if by == "this-process":
-            await store.save_channel(_channel("chn_pine", "Harbor & Pine orders"))
+            await store.save_channel(_channel("chn_pine", "Harbor & Pine orders"), create=True)
         else:
             await written_elsewhere("messaging_channels", "chn_pine", _channel("chn_pine", "Harbor & Pine orders"))
 
@@ -47,8 +47,8 @@ async def test_a_channel_made_while_another_reports_its_status_is_kept(monkeypat
 async def test_an_agent_assigned_on_one_channel_while_another_is_assigned_is_kept(monkeypatch, by):
     from core.messaging import store
 
-    await store.save_channel(_channel("chn_harbor", "Harbor & Pine help"))
-    await store.save_channel(_channel("chn_pine", "Harbor & Pine orders"))
+    await store.save_channel(_channel("chn_harbor", "Harbor & Pine help"), create=True)
+    await store.save_channel(_channel("chn_pine", "Harbor & Pine orders"), create=True)
 
     async def assigned_elsewhere():
         if by == "this-process":
@@ -70,8 +70,8 @@ async def test_an_agent_assigned_on_one_channel_while_another_is_assigned_is_kep
 async def test_a_channel_deleted_while_another_gets_its_agents_keeps_no_assignment(monkeypatch, by):
     from core.messaging import store
 
-    await store.save_channel(_channel("chn_harbor", "Harbor & Pine help"))
-    await store.save_channel(_channel("chn_pine", "Harbor & Pine orders"))
+    await store.save_channel(_channel("chn_harbor", "Harbor & Pine help"), create=True)
+    await store.save_channel(_channel("chn_pine", "Harbor & Pine orders"), create=True)
     pine = await store.assign_channel("chn_pine", "agent_orders")
 
     async def pine_deleted():

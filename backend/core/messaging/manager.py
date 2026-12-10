@@ -93,8 +93,9 @@ class MessagingManager:
         if channel_store.is_whatsapp_web(ch):
             # WhatsApp Web is removed in 2.0 (F1355). A 1.x channel in that mode is kept as it was, switched off so
             # no start of everything tries it again, and says how to reconnect it: no adapter, no browser.
-            await channel_store.save_channel({**ch, "enabled": False, "status": "stopped",
-                                              "last_error": channel_store.WHATSAPP_WEB_PAUSED})
+            # Only these fields, over the channel as stored (F1847).
+            await channel_store.set_channel_fields(channel_id, {"enabled": False, "status": "stopped",
+                                                               "last_error": channel_store.WHATSAPP_WEB_PAUSED})
             logger.info("[Manager] Channel %s is WhatsApp Web, removed in 2.0: kept switched off", channel_id)
             return
 

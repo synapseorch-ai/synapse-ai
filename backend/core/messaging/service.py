@@ -94,7 +94,11 @@ async def save(body: dict) -> dict:
             if (k in SECRET_CREDENTIALS or k in SERVER_ONLY_CREDENTIALS) and not creds.get(k):
                 creds[k] = v
         body["credentials"] = creds
-    return await channel_store.save_channel(body)
+    saved = await channel_store.save_channel(body, create=existing is None)
+    if saved is None:
+        # Deleted since this save read it: never made again (F1847).
+        raise ChannelRefused("Channel not found", 404)
+    return saved
 
 
 async def enable(channel_id: str, app_state: Any = None) -> dict:
@@ -104,9 +108,10 @@ async def enable(channel_id: str, app_state: Any = None) -> dict:
     if channel_store.is_whatsapp_web(ch):
         # A 1.x WhatsApp Web channel stays off until it is reconnected through the Cloud API (F1355).
         raise ChannelRefused(channel_store.WHATSAPP_WEB_PAUSED, 422)
-    # Mark as enabled in store before starting
-    ch["enabled"] = True
-    await channel_store.save_channel(ch)
+    # Marked enabled in the store before starting: that field only, over the channel as stored (F1847), never the
+    # copy read above (a rename saved meanwhile stays; one deleted meanwhile is not made again).
+    if await channel_store.set_channel_fields(channel_id, {"enabled": True}) is None:
+        raise ChannelRefused("Channel not found", 404)
     await mgr.start_channel(channel_id)
     return await channel_store.get_channel(channel_id) or ch
 
@@ -119,9 +124,9 @@ async def disable(channel_id: str, app_state: Any = None) -> list[str]:
     from core.routes.messaging import _disconnect_number
 
     left = await _disconnect_number(ch)
-    ch = await channel_store.get_channel(channel_id) or ch
-    ch["enabled"] = False
-    await channel_store.save_channel(ch)
+    # Only `enabled`, over the channel as stored after the slow Twilio call (F1847): never the copy read before it,
+    # and a channel deleted meanwhile stays deleted.
+    await channel_store.set_channel_fields(channel_id, {"enabled": False})
     return left
 
 
