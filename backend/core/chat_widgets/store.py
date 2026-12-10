@@ -34,8 +34,18 @@ _COLLECTION = "chat_widgets"
 
 #: Every write here, one at a time in this process (F1842). Each widget is its own row, locked from read to write
 #: (`collections.update_item`): what Postgres holds across processes, and what this lock holds on SQLite, where a
-#: row lock is a no-op.
-_LOCK = asyncio.Lock()
+#: row lock is a no-op. One lock per running event loop, kept as `core.store.engine` keeps its first-use lock (F1529):
+#: an asyncio lock belongs to the loop that first waits on it, and any other loop waiting on it (a second
+#: `asyncio.run`, a worker's loop) is refused with "is bound to a different event loop".
+_held: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
+
+
+def _lock() -> asyncio.Lock:
+    global _held
+    loop = asyncio.get_running_loop()
+    if _held is None or _held[0] is not loop:
+        _held = (loop, asyncio.Lock())
+    return _held[1]
 
 #: Fallbacks for a widget the customer has not themed. Kept here rather than in
 #: the UI so the embed page and the settings screen cannot disagree.
@@ -105,6 +115,27 @@ async def get_by_public_key(public_key: str) -> Optional[dict]:
     return next((w for w in data if w.get("public_key") == public_key), None)
 
 
+def _settled(widget: dict, now: str) -> dict:
+    """`widget` as a save writes it: stamped, every field left unset at its default, the rest held to their rules."""
+    widget["updated_at"] = now
+    # `setdefault` is not enough: the API model supplies `""` for every unset
+    # string, so the key is present and the default never lands. An empty theme
+    # field means "you did not choose one", not "you chose blank".
+    for field, value in DEFAULTS.items():
+        if widget.get(field) in (None, ""):
+            widget[field] = value
+    widget["allowed_origins"] = _origins.clean_list(widget.get("allowed_origins"))
+    # The tools a visitor's turn may hold — nothing unless the owner ticks it
+    # (F280, `core.visitor`). Never in `public_view`: it tells a stranger what
+    # the agent can reach.
+    widget["visitor_tools"] = _visitor.clean_tools(widget.get("visitor_tools"))
+    # Validated here, once, so the embed page never has to defend itself against
+    # a value the API let through — the accent in particular is interpolated
+    # into a CSS custom property.
+    _branding.clean(widget)
+    return widget
+
+
 async def save_widget(widget: dict, *, check: Callable[[dict | None], None] | None = None) -> dict:
     """Create or update. Mints the id and the public key on create.
 
@@ -123,22 +154,7 @@ async def save_widget(widget: dict, *, check: Callable[[dict | None], None] | No
     if not widget.get("public_key"):
         widget["public_key"] = new_public_key()
 
-    widget["updated_at"] = now
-    # `setdefault` is not enough: the API model supplies `""` for every unset
-    # string, so the key is present and the default never lands. An empty theme
-    # field means "you did not choose one", not "you chose blank".
-    for field, value in DEFAULTS.items():
-        if widget.get(field) in (None, ""):
-            widget[field] = value
-    widget["allowed_origins"] = _origins.clean_list(widget.get("allowed_origins"))
-    # The tools a visitor's turn may hold — nothing unless the owner ticks it
-    # (F280, `core.visitor`). Never in `public_view`: it tells a stranger what
-    # the agent can reach.
-    widget["visitor_tools"] = _visitor.clean_tools(widget.get("visitor_tools"))
-    # Validated here, once, so the embed page never has to defend itself against
-    # a value the API let through — the accent in particular is interpolated
-    # into a CSS custom property.
-    _branding.clean(widget)
+    _settled(widget, now)
 
     def over(existing: dict) -> dict:
         if check is not None:
@@ -150,7 +166,7 @@ async def save_widget(widget: dict, *, check: Callable[[dict | None], None] | No
         widget["public_key"] = existing.get("public_key") or widget["public_key"]
         return widget
 
-    async with _LOCK:
+    async with _lock():
         if not creating and await collections.update_item(_COLLECTION, widget["id"], over) is not None:
             return widget
         if not creating and check is not None:
@@ -159,10 +175,26 @@ async def save_widget(widget: dict, *, check: Callable[[dict | None], None] | No
     return widget
 
 
+async def change_widget(widget_id: str, change: Callable[[dict], dict]) -> Optional[dict]:
+    """Only what `change` gives, over the widget as stored: what a card changes. None when there is no such widget.
+
+    `change(stored)` is called in the same locked step as the write (F1842), so the fields it does not name are as
+    stored at the write, not as read before it: merged over an earlier read, a card's change put back a tab's save
+    made in between. The logo and the key are kept; `change` refuses by raising, and nothing is written then.
+    """
+    from core.store import collections
+
+    def over(existing: dict) -> dict:
+        return _settled({**existing, **change(existing)}, _now())
+
+    async with _lock():
+        return await collections.update_item(_COLLECTION, widget_id, over)
+
+
 async def delete_widget(widget_id: str) -> bool:
     from core.store import collections
 
-    async with _LOCK:
+    async with _lock():
         return await collections.delete_item(_COLLECTION, widget_id)
 
 
@@ -182,5 +214,5 @@ async def rotate_public_key(widget_id: str) -> Optional[dict]:
     def rotated(existing: dict) -> dict:
         return {**existing, "public_key": new_public_key(), "updated_at": _now()}
 
-    async with _LOCK:
+    async with _lock():
         return await collections.update_item(_COLLECTION, widget_id, rotated)

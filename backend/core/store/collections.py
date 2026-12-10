@@ -197,9 +197,14 @@ async def put_item(name: str, key: str, item: dict) -> None:
 
 
 async def update_item(name: str, key: str, mutate: Callable[[dict], dict]) -> dict | None:
-    """Read one item of `name` and write what `mutate(old)` returns, in one transaction, the row locked for update
-    (Postgres); `mutate` raising leaves it as it was. So a check made in `mutate` (a version, F1142) is exact across
-    processes: two writers can't both pass it. None when there is no such item (`mutate` is not called)."""
+    """Read one item of `name` and write what `mutate(old)` returns, in one session; `mutate` raising leaves it as it
+    was. None when there is no such item (`mutate` is not called).
+
+    How exact a check made in `mutate` is (a version, F1142) depends on the database. Postgres locks the row for
+    update from the read to the write, so two writers can't both pass it, in any number of processes. SQLite has no
+    row lock and reads outside a write transaction, so two processes can both pass it; within one process it is
+    exact only when the caller holds a lock of its own around this call, as each caller here does. Self-hosted runs
+    one backend process on SQLite."""
     import copy
 
     from core.store import session

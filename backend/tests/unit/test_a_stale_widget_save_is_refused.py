@@ -216,3 +216,67 @@ def test_the_widgets_tab_names_the_copy_it_read_and_takes_one_save_at_a_time():
     assert re.search(r"finally \{[^}]*saving\.current = false", save)
     buttons = re.findall(r"<Button[^>]*onClick=\{\(\) => save\([^)]*\)\}[^>]*>", src)
     assert len(buttons) == 2 and all("disabled={saveBusy}" in b for b in buttons), buttons
+
+
+def test_the_store_takes_its_writes_one_at_a_time_on_any_event_loop(monkeypatch):
+    """An asyncio lock belongs to the event loop that first waits on it, so one lock made at import served the first
+    loop and refused every later one ("is bound to a different event loop"): a second `asyncio.run` in a script, a
+    worker's loop, the next test's. Two writes wait on each other on each of two loops here, and all four are written."""
+    from core.chat_widgets import store
+    from core.store import collections
+
+    written: list[str] = []
+
+    async def no_such_row(name, key, mutate):
+        await asyncio.sleep(0)  # the other write reaches the lock meanwhile and waits on it
+        return None
+
+    async def put(name, key, item):
+        await asyncio.sleep(0)
+        written.append(item["name"])
+
+    monkeypatch.setattr(collections, "update_item", no_such_row)
+    monkeypatch.setattr(collections, "put_item", put)
+
+    async def two_at_once(loop_name: str) -> None:
+        await asyncio.gather(*(
+            store.save_widget({"id": f"wgt_{loop_name}{n}", "name": f"{loop_name}{n}", "agent_id": "agent_desk"})
+            for n in range(2)
+        ))
+
+    asyncio.run(two_at_once("first"))
+    asyncio.run(two_at_once("second"))
+    assert sorted(written) == ["first0", "first1", "second0", "second1"]
+
+
+async def test_a_card_change_keeps_what_a_tab_saved_after_the_card_read(client, seed_agent, monkeypatch):
+    """A card (Synapse AI, MCP) changes the fields it names and keeps the rest as stored. Merged over the widget as read
+    before the write, it put back a tab's save that landed in between: a widget switched off came back on, with its old
+    sites. The tab's save lands here right after the card's read, as two requests at once can."""
+    from core.chat_widgets import service, store
+
+    made = await _made(client, seed_agent)
+    page = await _listed(client, made["id"])
+    read = store.get_widget
+    landed: list[int] = []
+
+    async def read_then_a_tab_saves(widget_id: str):
+        widget = await read(widget_id)
+        if not landed:
+            landed.append(1)
+            off = await client.put(
+                f"/api/widgets/{widget_id}",
+                json=_body(page, enabled=False, allowed_origins=["https://shop.harborpine.example.com"]),
+                headers=_read(page.get("version")),
+            )
+            assert off.status_code == 200, off.text
+        return widget
+
+    monkeypatch.setattr(store, "get_widget", read_then_a_tab_saves)
+    await service.update(made["id"], {"greeting": "Ask Harbor & Pine anything"})
+
+    after = await _listed(client, made["id"])
+    assert landed, "the tab's save never landed between the card's read and its write"
+    assert after["enabled"] is False
+    assert after["allowed_origins"] == ["https://shop.harborpine.example.com"]
+    assert after["greeting"] == "Ask Harbor & Pine anything"

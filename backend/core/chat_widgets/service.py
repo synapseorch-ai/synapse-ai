@@ -348,10 +348,20 @@ async def update(widget_id: str, changes: dict) -> dict:
     unknown = sorted(set(changes) - set(FIELDS))
     if unknown:
         raise WidgetRefused(f"A widget has no {', '.join(unknown)}.", 422)
-    fields = body({**{k: widget.get(k) for k in FIELDS if widget.get(k) is not None}, **changes})
+
+    def changed(stored: dict) -> dict:
+        return body({**{k: stored.get(k) for k in FIELDS if stored.get(k) is not None}, **changes})
+
+    # Checked on the widget as read here, so a change the form refuses, or an agent a widget may not answer as, is
+    # refused before anything is written. The change is merged again in the write's own step (F1842): merged only
+    # here, it would put back a tab's save made between this read and the write.
+    fields = changed(widget)
     if "agent_id" in changes:
         await refuse_an_unpublishable_agent(fields["agent_id"])
-    return await _store.save_widget({**widget, **fields, "id": widget_id})
+    written = await _store.change_widget(widget_id, changed)
+    if written is None:
+        raise WidgetRefused("No such widget.", 404)
+    return written
 
 
 async def delete(widget_id: str) -> None:
