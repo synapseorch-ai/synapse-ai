@@ -10,6 +10,10 @@ its own in front of the product tools (`core.product_tools.evals.set_evals_host`
 """
 from __future__ import annotations
 
+import hashlib
+import json
+from collections.abc import Callable
+from decimal import Decimal
 from typing import Any
 
 from core.evals import store as evals_store
@@ -22,12 +26,62 @@ MAX_PROPOSED = 10
 MAX_JUDGE_EVERY = 100
 
 
-class EvalsRefused(Exception):
-    """Why Evals did not do it, in the screen's words, with the status its route answers."""
+#: What a rubric's and a set's save writes, so what their etag is of (F1845): the form's fields, as stored. A rubric's
+#: own `version` (the one its scores are taken under) and the timestamps are left out: a save that changed nothing
+#: leaves the etag as it was, and a stamp to the second can't tell two saves in one second apart.
+RUBRIC_SAVED = ("name", "description", "criteria", "scale", "floor", "drop", "baseline_runs", "judge_model")
+SUITE_SAVED = ("name", "orchestration_id", "cases")
 
-    def __init__(self, detail: str, status: int = 400):
+
+class EvalsRefused(Exception):
+    """Why Evals did not do it, in the screen's words, with the status its route answers. A save from an older copy
+    says so with the etag that is stored: `{"message", "version"}` (F1845)."""
+
+    def __init__(self, detail: str | dict, status: int = 400):
         super().__init__(detail)
         self.detail, self.status = detail, status
+
+
+def _as_stored(value: Any) -> Any:
+    """`value` with every whole-number float as the integer Postgres gives back (F1845).
+
+    Postgres keeps a JSON number as a number: `1e+23` written comes back as the integer that decimal says, and `1.0`
+    as `1.0`. A save hashes the document it wrote and a read the row as stored, so both are hashed in this one form,
+    exactly (through the float's shortest decimal, as it was written, not its binary value), or a large number gives
+    the editor's next save a refusal for nothing. A fraction stays the float it was."""
+    if isinstance(value, float) and value.is_integer():
+        return int(Decimal(repr(value)))
+    if isinstance(value, dict):
+        return {k: _as_stored(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_as_stored(v) for v in value]
+    return value
+
+
+def _etag(document: dict, saved: tuple[str, ...]) -> str:
+    raw = json.dumps(_as_stored({k: document.get(k) for k in saved}), sort_keys=True, separators=(",", ":"),
+                     default=str)
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+def rubric_etag(rubric: dict) -> str:
+    """What a rubric's save writes, as stored, as a short hash (F1845): the editor sends it back as `If-Match`."""
+    return _etag(rubric, RUBRIC_SAVED)
+
+
+def suite_etag(suite: dict) -> str:
+    """What a golden set's save writes, as stored, as a short hash (F1845)."""
+    return _etag(suite, SUITE_SAVED)
+
+
+def _still_as_read(seen: str, etag_of: Callable[[dict], str], noun: str) -> Callable[[dict], None]:
+    """The store's check for a save from the copy whose etag is `seen`: refused when what is stored is not that copy."""
+    def check(stored: dict) -> None:
+        current = etag_of(stored)
+        if current != seen:
+            raise EvalsRefused({"message": f"This {noun} was changed since you read it, so nothing was saved. "
+                                           "Read it again, then make your change.", "version": current}, 409)
+    return check
 
 
 # ── rubrics ──────────────────────────────────────────────────────────────────
@@ -56,13 +110,20 @@ async def get_rubric(rubric_id: str) -> dict:
     return rubric
 
 
-async def save_rubric(payload: dict, rubric_id: str | None = None) -> dict:
-    """Make a rubric, or save an edit of one (`rubric_id`)."""
+async def save_rubric(payload: dict, rubric_id: str | None = None, *, seen: str | None = None) -> dict:
+    """Make a rubric, or save an edit of one (`rubric_id`).
+
+    `seen`: the etag of the copy the screen's editor read (F1845). A save from a copy that is out of date (a second
+    tab, an editor left open while someone else saved) would put back every criterion and threshold changed since and
+    mint a scoring version of its own, so it is refused (409 `{"message", "version"}`) and nothing is written; checked
+    in the write's own step, so two saves from one copy can't both pass. None (Synapse AI's tools, MCP, a script):
+    written as before."""
     body = rubric_body(payload)
     if rubric_id:
         await get_rubric(rubric_id)
         body["id"] = rubric_id
-    saved = await evals_store.save_rubric(body, create=not rubric_id)
+    check = _still_as_read(seen, rubric_etag, "rubric") if rubric_id and seen is not None else None
+    saved = await evals_store.save_rubric(body, create=not rubric_id, check=check)
     if saved is None:
         # Deleted between the check above and the write: an edit never makes it again (F1844).
         raise EvalsRefused("Rubric not found", 404)
@@ -128,12 +189,16 @@ async def get_suite(suite_id: str) -> dict:
     return suite
 
 
-async def save_suite(payload: dict, suite_id: str | None = None, *, whole: bool = False) -> dict:
+async def save_suite(payload: dict, suite_id: str | None = None, *, whole: bool = False,
+                     seen: str | None = None) -> dict:
+    """Make a golden set, or save an edit of one (`suite_id`). `seen`: as `save_rubric`'s (F1845); a stale save would
+    put back every case changed since."""
     body = suite_body(payload, whole=whole)
     if suite_id:
         await get_suite(suite_id)
         body["id"] = suite_id
-    saved = await evals_store.save_suite(body, create=not suite_id)
+    check = _still_as_read(seen, suite_etag, "golden set") if suite_id and seen is not None else None
+    saved = await evals_store.save_suite(body, create=not suite_id, check=check)
     if saved is None:
         # Deleted between the check above and the write: an edit never makes it again (F1844).
         raise EvalsRefused("Set not found", 404)

@@ -32,6 +32,12 @@ async def _done(call):
     except service.EvalsRefused as exc:
         raise HTTPException(status_code=exc.status, detail=exc.detail) from None
 
+
+def _with_etag(document: dict, etag_of) -> dict:
+    """A rubric or set as the screen reads it: with the `etag` its editor's save names back as `If-Match` (F1845).
+    Beside the document, never in it: the judge reads the stored rubric, and a set's run copies the stored set."""
+    return {**document, "etag": etag_of(document)}
+
 #: How many past runs one backfill call will score. A ceiling rather than a
 #: setting: each one is a model call the caller pays for, and a backfill that
 #: quietly cost fifty of them would be a surprise on the bill.
@@ -65,23 +71,29 @@ class RubricIn(BaseModel):
 
 @router.get("/api/rubrics")
 async def list_rubrics():
-    return await service.list_rubrics()
+    return [_with_etag(r, service.rubric_etag) for r in await service.list_rubrics()]
 
 
 @router.post("/api/rubrics")
 async def create_rubric(payload: RubricIn):
-    return await _done(service.save_rubric(payload.model_dump()))
+    return _with_etag(await _done(service.save_rubric(payload.model_dump())), service.rubric_etag)
 
 
 @router.put("/api/rubrics/{rubric_id}")
-async def update_rubric(rubric_id: str, payload: RubricIn):
+async def update_rubric(rubric_id: str, payload: RubricIn, request: Request):
     """Save an edit. The store, not the caller, decides the version.
 
     A client that could set `version` could make two different rubrics claim to
     be the same one, and every score taken under either becomes unreadable —
     so the field is not on `RubricIn` at all.
+
+    The screen sends `If-Match: "<etag>"` for the copy it read (F1845): one older than what is stored is 409
+    `{"message", "version"}` and nothing is written. A caller that sends none is written as before.
     """
-    return await _done(service.save_rubric(payload.model_dump(), rubric_id))
+    from core.routes.save_check import if_match
+
+    saved = await _done(service.save_rubric(payload.model_dump(), rubric_id, seen=if_match(request)))
+    return _with_etag(saved, service.rubric_etag)
 
 
 @router.delete("/api/rubrics/{rubric_id}")
@@ -254,17 +266,21 @@ class GenerateIn(BaseModel):
 
 @router.get("/api/evals/suites")
 async def list_suites():
-    return await service.list_suites()
+    return [_with_etag(s, service.suite_etag) for s in await service.list_suites()]
 
 
 @router.post("/api/evals/suites")
 async def create_suite(payload: SuiteIn):
-    return await _done(service.save_suite(payload.model_dump()))
+    return _with_etag(await _done(service.save_suite(payload.model_dump())), service.suite_etag)
 
 
 @router.put("/api/evals/suites/{suite_id}")
-async def update_suite(suite_id: str, payload: SuiteIn):
-    return await _done(service.save_suite(payload.model_dump(), suite_id))
+async def update_suite(suite_id: str, payload: SuiteIn, request: Request):
+    """Save an edit. `If-Match: "<etag>"` as a rubric's (F1845)."""
+    from core.routes.save_check import if_match
+
+    saved = await _done(service.save_suite(payload.model_dump(), suite_id, seen=if_match(request)))
+    return _with_etag(saved, service.suite_etag)
 
 
 @router.delete("/api/evals/suites/{suite_id}")

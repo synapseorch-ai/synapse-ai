@@ -206,19 +206,25 @@ async def get_rubric(rubric_id: str) -> Optional[dict]:
     return next((r for r in await load_rubrics() if r.get("id") == rubric_id), None)
 
 
-async def save_rubric(rubric: dict, *, create: bool = True) -> dict | None:
+async def save_rubric(rubric: dict, *, create: bool = True,
+                      check: Callable[[dict], None] | None = None) -> dict | None:
     """Create or update, minting a new version when the scoring surface moved.
 
     Only this rubric's row is written, and its version is decided from the rubric as stored at the write (F1844): two
     scoring changes that overlap each mint their own. `create=False` is an edit and nothing else: None when the
     rubric is gone (deleted since it was read). Made again, it would be version 1 under its old id with other
     criteria, and the scores already stamped with that id and version would stand for two different questions.
+
+    `check(stored)` sees the rubric as stored in the write's own step and may raise to write nothing (F1845: a save
+    from an older copy), so two saves from one copy can't both pass it.
     """
     rubric = clean_rubric(rubric)
     now = _now()
     rubric_id = str(rubric.get("id") or _new_id("rub"))
 
     def edited(existing: dict) -> dict:
+        if check is not None:
+            check(existing)
         edit = copy.deepcopy(rubric)
         edit["id"] = rubric_id
         _carry_criterion_ids(edit, existing)
@@ -307,14 +313,17 @@ async def get_suite(suite_id: str) -> Optional[dict]:
     return next((s for s in await load_suites() if s.get("id") == suite_id), None)
 
 
-async def save_suite(suite: dict, *, create: bool = True) -> dict | None:
+async def save_suite(suite: dict, *, create: bool = True,
+                     check: Callable[[dict], None] | None = None) -> dict | None:
     """Create or update one golden set: only its row (F1844). `create=False` is an edit and nothing else: None when
-    the set is gone (deleted since it was read), never brought back."""
+    the set is gone (deleted since it was read), never brought back. `check(stored)` as `save_rubric`'s (F1845)."""
     suite = clean_suite(suite)
     now = _now()
     suite_id = str(suite.get("id") or _new_id("set"))
 
     def edited(existing: dict) -> dict:
+        if check is not None:
+            check(existing)
         return {**suite, "id": suite_id, "created_at": existing.get("created_at", now), "updated_at": now}
 
     fresh = {**suite, "id": suite_id, "created_at": now, "updated_at": now} if create else None
