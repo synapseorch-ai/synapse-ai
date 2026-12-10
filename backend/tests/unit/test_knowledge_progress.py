@@ -594,6 +594,11 @@ class Watching:
         if attribution.snapshot_id and self.kb_id() is not None:
             kb = await bases.require_base(self.kb_id())
             if (await snapshots.build_states([kb])).get(kb.id) is not None:
+                # The row is written at most every FLUSH_EVERY_S, by its own task (F1839): on a fast machine a whole
+                # document's calls fit in one interval, and a look made at once reads the row from before them all.
+                # Waiting a few intervals lets each look read what was written up to this call.
+                await asyncio.sleep(progress.FLUSH_EVERY_S * 3)
+
                 async def shown():  # the row is written by its own task: wait for this stage to reach it
                     build = (await snapshots.build_states([kb]))[kb.id]
                     return build if build.stage == "embed" else None
