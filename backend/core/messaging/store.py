@@ -29,6 +29,7 @@ import uuid
 from typing import Optional
 
 from core import visitor as _visitor
+from core.loop_lock import LoopLock
 
 
 _COLLECTION = "messaging_channels"
@@ -50,14 +51,16 @@ def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+#: One write at a time to the channels and their assignments among this process's coroutines (F1847). Each write is
+#: of the rows it changes, never the list: a write of the whole list put back every channel and assignment as this
+#: writer had read them, so a channel made, changed or deleted meanwhile (a status from the runtime, a screen's
+#: save, an agent assigned) was undone. Across processes only Postgres's row lock holds an edit's read and write.
+_lock = LoopLock()
+
+
 async def _load_raw() -> list[dict]:
     from core.store import collections
     return await collections.load(_COLLECTION)
-
-
-async def _save_raw(data: list[dict]) -> None:
-    from core.store import collections
-    await collections.save(_COLLECTION, data)
 
 
 async def _load_assignments() -> list[dict]:
@@ -65,9 +68,18 @@ async def _load_assignments() -> list[dict]:
     return await collections.load(_ASSIGNMENTS)
 
 
-async def _save_assignments(data: list[dict]) -> None:
+async def _write_assignments(put: list[dict], delete_ids: list[str] = ()) -> None:
+    """These assignment rows written and those deleted, in one transaction: a reader never sees a channel half moved
+    (two defaults, or none) and no other row is touched."""
     from core.store import collections
-    await collections.save(_ASSIGNMENTS, data)
+    await collections.write_items(_ASSIGNMENTS, {row["id"]: row for row in put}, list(delete_ids))
+
+
+async def _edit_channel(channel_id: str, edit) -> Optional[dict]:
+    """`edit(stored)` over one channel, read and written in one step; None (nothing written) when it is gone."""
+    from core.store import collections
+    async with _lock():
+        return await collections.update_item(_COLLECTION, channel_id, edit)
 
 
 # --------------------------------------------------------------------------- #
@@ -122,7 +134,8 @@ async def save_channel(channel: dict) -> dict:
     """
     if is_whatsapp_web(channel) and channel.get("enabled", True):
         raise ValueError(WHATSAPP_WEB_REMOVED)
-    data = await _load_raw()
+    from core.store import collections
+
     now = _now()
 
     if not channel.get("id"):
@@ -155,11 +168,11 @@ async def save_channel(channel: dict) -> dict:
         channel["senders_are_members"] = False
     channel["visitor_tools"] = _visitor.clean_tools(channel.get("visitor_tools"))
 
-    idx = next((i for i, c in enumerate(data) if c["id"] == channel["id"]), None)
     previous_agent_id = None
-    if idx is not None:
+
+    def over(existing: dict) -> dict:
+        nonlocal previous_agent_id
         # Preserve runtime-only fields from existing record
-        existing = data[idx]
         channel["created_at"] = existing.get("created_at", now)
         previous_agent_id = existing.get("agent_id")
         # A save is a full replace, so a client that no longer *edits* the
@@ -169,11 +182,11 @@ async def save_channel(channel: dict) -> dict:
         # retires the scalar, deliberately and once.
         if previous_agent_id and "agent_id" not in channel:
             channel["agent_id"] = previous_agent_id
-        data[idx] = channel
-    else:
-        data.append(channel)
+        return channel
 
-    await _save_raw(data)
+    # Only this channel's row (F1847).
+    async with _lock():
+        await collections.change_item(_COLLECTION, channel["id"], over, channel)
 
     # Mirror the legacy scalar into the join (see docstring).
     agent_id = channel.get("agent_id")
@@ -214,40 +227,26 @@ def redact_secrets(text, channel: dict):
 
 
 async def update_channel_status(channel_id: str, status: str, last_error: Optional[str] = None) -> None:
-    """Update only the runtime status fields (called by manager)."""
-    data = await _load_raw()
-    for c in data:
-        if c["id"] == channel_id:
-            c["status"] = status
-            c["last_error"] = last_error
-            break
-    await _save_raw(data)
+    """Update only the runtime status fields (called by manager), of only this channel (F1847)."""
+    await _edit_channel(channel_id, lambda c: {**c, "status": status, "last_error": last_error})
 
 
 async def set_default_conversation(channel_id: str, conversation_id: str) -> None:
     """Record where proactive sends should go, learned from inbound traffic."""
-    data = await _load_raw()
-    for c in data:
-        if c["id"] == channel_id:
-            if c.get("default_conversation_id") == conversation_id:
-                return
-            c["default_conversation_id"] = conversation_id
-            break
-    await _save_raw(data)
+    channel = await get_channel(channel_id)
+    if channel is None or channel.get("default_conversation_id") == conversation_id:
+        return
+    await _edit_channel(channel_id, lambda c: {**c, "default_conversation_id": conversation_id})
 
 
 async def delete_channel(channel_id: str) -> bool:
-    """Delete a channel and its assignments. Returns True if found and removed."""
-    data = await _load_raw()
-    new_data = [c for c in data if c["id"] != channel_id]
-    if len(new_data) == len(data):
-        return False
-    await _save_raw(new_data)
+    """Delete a channel and its assignments. Returns True if found and removed. Only its rows (F1847)."""
+    from core.store import collections
 
-    assignments = await _load_assignments()
-    remaining = [a for a in assignments if a["channel_id"] != channel_id]
-    if len(remaining) != len(assignments):
-        await _save_assignments(remaining)
+    async with _lock():
+        if not await collections.delete_item(_COLLECTION, channel_id):
+            return False
+        await _write_assignments([], [a["id"] for a in await _load_assignments() if a["channel_id"] == channel_id])
     return True
 
 
@@ -270,7 +269,15 @@ async def assign_channel(channel_id: str, agent_id: str, *, is_default: Optional
     message goes to when several agents share the front door. Passing
     ``is_default=True`` moves the flag; there is exactly one default per
     channel because "who answers" must have exactly one answer.
+
+    Only the rows it changes are written (F1847): this pair's, and a default
+    moved off another of this channel's.
     """
+    async with _lock():
+        return await _assign(channel_id, agent_id, is_default)
+
+
+async def _assign(channel_id: str, agent_id: str, is_default: Optional[bool]) -> dict:
     assignments = await _load_assignments()
     ours = [a for a in assignments if a["channel_id"] == channel_id]
     existing = next(
@@ -279,6 +286,7 @@ async def assign_channel(channel_id: str, agent_id: str, *, is_default: Optional
     )
 
     make_default = is_default if is_default is not None else not ours
+    changed: list[dict] = []
     if existing is None:
         existing = {
             "id": f"asg_{uuid.uuid4().hex[:8]}",
@@ -288,20 +296,18 @@ async def assign_channel(channel_id: str, agent_id: str, *, is_default: Optional
             "is_default": bool(make_default),
             "created_at": _now(),
         }
-        assignments.append(existing)
-    elif is_default is not None:
+        changed.append(existing)
+    elif is_default is not None and bool(existing.get("is_default")) != bool(is_default):
         existing["is_default"] = bool(is_default)
+        changed.append(existing)
 
     if existing.get("is_default"):
-        for a in assignments:
-            if (
-                a["channel_id"] == channel_id
-                and a["id"] != existing["id"]
-                and a.get("is_default")
-            ):
+        for a in ours:
+            if a["id"] != existing["id"] and a.get("is_default"):
                 a["is_default"] = False
+                changed.append(a)
 
-    await _save_assignments(assignments)
+    await _write_assignments(changed)
     return existing
 
 
@@ -310,7 +316,13 @@ async def unassign_channel(channel_id: str, agent_id: str) -> bool:
 
     If the removed row held the default flag, the oldest remaining assignment
     inherits it — a channel with agents but no default would answer nobody.
+    Only the removed row and the heir's are written (F1847).
     """
+    async with _lock():
+        return await _unassign(channel_id, agent_id)
+
+
+async def _unassign(channel_id: str, agent_id: str) -> bool:
     assignments = await _load_assignments()
     keep: list[dict] = []
     removed = None
@@ -327,12 +339,13 @@ async def unassign_channel(channel_id: str, agent_id: str) -> bool:
     if removed is None:
         return False
 
+    heirs: list[dict] = []
     if removed.get("is_default"):
         heir = next((a for a in keep if a["channel_id"] == channel_id), None)
         if heir is not None:
             heir["is_default"] = True
-
-    await _save_assignments(keep)
+            heirs.append(heir)
+    await _write_assignments(heirs, [removed["id"]])
     return True
 
 
@@ -342,7 +355,7 @@ async def set_assignments(
     *,
     default_agent_id: Optional[str] = None,
 ) -> list[dict]:
-    """Replace a channel's agents with exactly ``agent_ids``, in one write.
+    """Replace a channel's agents with exactly ``agent_ids``, in one transaction.
 
     The whole-list counterpart of :func:`assign_channel` — what a screen made of
     toggle chips actually does, where the unit of change is the set rather than
@@ -357,13 +370,18 @@ async def set_assignments(
     The default is resolved in order — ``default_agent_id`` if it is in the new
     set, else the current default if it survived, else the first id given. An
     empty set leaves no rows and therefore no default.
+
+    Only this channel's agent rows are written or deleted (F1847): every other
+    channel's, and anything else bound to this one, is left as stored.
     """
+    async with _lock():
+        return await _set_assignments(channel_id, agent_ids, default_agent_id)
+
+
+async def _set_assignments(channel_id: str, agent_ids: list[str], default_agent_id: Optional[str]) -> list[dict]:
+    from core.store import collections
+
     assignments = await _load_assignments()
-    others = [
-        a
-        for a in assignments
-        if a["channel_id"] != channel_id or a.get("target_type", "agent") != "agent"
-    ]
     ours = {
         a["target_id"]: a
         for a in assignments
@@ -397,7 +415,10 @@ async def set_assignments(
         row["is_default"] = agent_id == chosen
         rows.append(row)
 
-    await _save_assignments(others + rows)
+    kept = {row["id"] for row in rows}
+    gone = [a["id"] for a in assignments if a["channel_id"] == channel_id
+            and a.get("target_type", "agent") == "agent" and a["id"] not in kept]
+    await _write_assignments(rows, gone)
 
     # The join has now spoken for this channel, so the legacy scalar must stop
     # answering — permanently, not just while rows exist. Without this, removing
@@ -406,12 +427,8 @@ async def set_assignments(
     # just unassigned.
     channel = await get_channel(channel_id)
     if channel and channel.get("agent_id"):
-        data = await _load_raw()
-        for c in data:
-            if c["id"] == channel_id:
-                c.pop("agent_id", None)
-                break
-        await _save_raw(data)
+        await collections.update_item(_COLLECTION, channel_id,
+                                      lambda c: {k: v for k, v in c.items() if k != "agent_id"})
 
     return rows
 
