@@ -13,7 +13,11 @@ was.
 from __future__ import annotations
 
 import asyncio
+import re
+from pathlib import Path
 from typing import Any
+
+FRONTEND = Path(__file__).resolve().parents[3] / "frontend" / "src"
 
 PNG = bytes.fromhex(
     "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
@@ -201,3 +205,14 @@ async def test_a_card_change_in_between_makes_the_copy_stale(client, seed_agent)
     assert stale.status_code == 409, stale.text
     assert (await _listed(client, made["id"]))["enabled"] is False
 
+
+def test_the_widgets_tab_names_the_copy_it_read_and_takes_one_save_at_a_time():
+    """The tab sends the version it read, says a refusal for being out of date, and sends one save at a time."""
+    src = (FRONTEND / "components" / "settings" / "WidgetsTab.tsx").read_text()
+    save = src[src.index("const save = async"):src.index("const uploadLogo = async")]
+    assert "ifMatchVersion(selected)" in save
+    assert "isStaleSave(response.status, detail)" in save and "STALE_WIDGET" in save
+    assert re.search(r"if \(!selected \|\| saving\.current\) return;", save)
+    assert re.search(r"finally \{[^}]*saving\.current = false", save)
+    buttons = re.findall(r"<Button[^>]*onClick=\{\(\) => save\([^)]*\)\}[^>]*>", src)
+    assert len(buttons) == 2 and all("disabled={saveBusy}" in b for b in buttons), buttons
