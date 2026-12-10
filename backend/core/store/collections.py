@@ -13,8 +13,11 @@ that a replace is a diff rather than a truncate-and-rewrite. It is still a
 replace: a caller that loads the list, changes one item and saves it deletes a
 row another writer made in between and puts back one it changed or deleted. A
 collection two writers may change at once writes one item at a time instead
-(`put_item`, `add_item`, `update_item`, `delete_item`): the widgets, the evals
-documents (F1844), the browser's recordings.
+(`put_item`, `add_item`, `update_item`, `change_item`, `write_items`,
+`delete_item`): the widgets,
+the evals documents (F1844), the browser's recordings, and every collection more
+than one door writes (F1847: MCP sign-ins, channels and their agents, skills,
+repos, database connections, tool groups, tested fixes, call records).
 
 Singletons — personal details is one document, not a list — use `load_one` /
 `save_one`, which store it under an empty key.
@@ -99,6 +102,12 @@ async def load(name: str) -> list[dict]:
     the missing item still fails loudly at the point of use, which is where a
     clear error belongs.
     """
+    return [item for _key, item in await load_keyed(name)]
+
+
+async def load_keyed(name: str) -> list[tuple[str, dict]]:
+    """`load`, each item with the key it is stored under: what a write of one item names, for an item whose key is
+    not its own id (one written by `save` with no key field keeps its position as its key)."""
     from core.store import session
     from core.store.models import CollectionDB
 
@@ -114,10 +123,10 @@ async def load(name: str) -> list[dict]:
             )
         ).scalars().all()
 
-    items: list[dict] = []
+    items: list[tuple[str, dict]] = []
     for row in rows:
         try:
-            items.append(await _resolved(row.value))
+            items.append((row.key, await _resolved(row.value)))
         except Exception:
             logger.warning(
                 "collection %r: skipping %r, its stored reference could not be resolved",
@@ -249,6 +258,50 @@ async def update_item(name: str, key: str, mutate: Callable[[dict], dict]) -> di
         new = mutate(copy.deepcopy(row.value))
         row.value = new
     return new
+
+
+async def change_item(name: str, key: str, edit: Callable[[dict], dict], fresh: dict | None) -> dict | None:
+    """`edit(stored)` written over the item under `key`, read and written in one step (`update_item`), or `fresh`
+    written when there is none (`add_item`); None, and nothing written, when there is none and `fresh` is None: an
+    edit of an item deleted since it was read never brings it back. Made by another writer between the two steps, it
+    is edited after all. One item, never the list (F1847). The caller holds its own lock around this, as around
+    `update_item`."""
+    for _ in range(3):
+        written = await update_item(name, key, edit)
+        if written is not None:
+            return written
+        if fresh is None:
+            return None
+        if await add_item(name, key, fresh):
+            return fresh
+    raise RuntimeError(f"{name} {key!r} was made and deleted again while it was being written")
+
+
+async def write_items(name: str, put: dict[str, dict] | None = None, delete_keys: list[str] | tuple = ()) -> None:
+    """Write the items in `put` (by key) and delete the items keyed in `delete_keys`, in one transaction, and nothing
+    else: a change to several items of `name` that a reader sees all at once or not at all, where `save` would also
+    put back or delete every item it was not told about (F1847)."""
+    from core.store import session, upsert
+    from core.store.models import CollectionDB
+
+    tenant = get_tenant()
+    async with session() as s:
+        for key, item in (put or {}).items():
+            await upsert(
+                s,
+                CollectionDB,
+                values={"tenant_id": tenant, "collection": name, "key": key, "value": item},
+                index_elements=["tenant_id", "collection", "key"],
+                update=["value"],
+            )
+        if delete_keys:
+            await s.execute(
+                delete(CollectionDB).where(
+                    CollectionDB.tenant_id == tenant,
+                    CollectionDB.collection == name,
+                    CollectionDB.key.in_(list(delete_keys)),
+                )
+            )
 
 
 async def delete_item(name: str, key: str) -> bool:
