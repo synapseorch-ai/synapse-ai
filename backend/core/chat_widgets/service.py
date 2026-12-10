@@ -394,7 +394,9 @@ async def set_logo(widget_id: str, raw: bytes) -> str:
 
     from core.images import sniff
 
-    widget = await get(widget_id)
+    # "No such widget" comes before anything about the file, as it always has; the write says it too, for a widget
+    # deleted in the meantime.
+    await get(widget_id)
     if not raw:
         raise WidgetRefused("That file is empty.", 422)
     if len(raw) > _branding.MAX_LOGO_BYTES:
@@ -405,15 +407,15 @@ async def set_logo(widget_id: str, raw: bytes) -> str:
     if mime is None:
         raise WidgetRefused(
             "That is not a PNG, JPEG, GIF or WebP. Renaming a file does not change what is inside it.", 422)
-    widget["logo"] = f"data:{mime};base64,{base64.b64encode(raw).decode()}"
-    await _store.save_widget(widget)
-    return widget["logo"]
+    logo = f"data:{mime};base64,{base64.b64encode(raw).decode()}"
+    if await _store.set_logo(widget_id, logo) is None:
+        raise WidgetRefused("No such widget.", 404)
+    return logo
 
 
 async def remove_logo(widget_id: str) -> None:
-    widget = await get(widget_id)
-    widget["logo"] = ""
-    await _store.save_widget(widget)
+    if await _store.set_logo(widget_id, "") is None:
+        raise WidgetRefused("No such widget.", 404)
 
 
 async def vault_logo(path: str) -> bytes:

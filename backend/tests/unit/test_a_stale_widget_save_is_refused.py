@@ -117,6 +117,9 @@ async def test_a_logo_or_a_new_key_leaves_the_version_as_it_was(client, seed_age
                              headers=_read(page.get("version")))
     assert saved.status_code == 200, saved.text
     assert saved.json()["public_key"] == rotated.json()["public_key"]
+    # Not even a save that names a blank logo takes it off: only the logo's own door does (F1846).
+    assert saved.json()["logo"] == logo.json()["logo"]
+    assert (await _listed(client, made["id"]))["logo"] == logo.json()["logo"]
 
 
 async def test_two_saves_naming_one_version_at_once_write_one(client, seed_agent):

@@ -143,6 +143,9 @@ async def save_widget(widget: dict, *, check: Callable[[dict | None], None] | No
     change made to another meanwhile (one switched off came back on). `check` sees the widget as stored, in the same
     step as the write (None when it is gone), and refuses by raising: nothing is written then. Without one, a widget
     deleted meanwhile is written back, as it always was.
+
+    The logo is kept as stored (F1846): it has a door of its own (`set_logo`), and the form a save sends has none, so
+    a save that wrote it blanked it: Save changes after an upload, or a tab read before another set one.
     """
     from core.store import collections
 
@@ -164,6 +167,7 @@ async def save_widget(widget: dict, *, check: Callable[[dict | None], None] | No
         # renaming the widget, say — must never rotate it and break every page
         # that already carries the snippet.
         widget["public_key"] = existing.get("public_key") or widget["public_key"]
+        widget["logo"] = existing.get("logo") or ""
         return widget
 
     async with _lock():
@@ -196,6 +200,21 @@ async def delete_widget(widget_id: str) -> bool:
 
     async with _lock():
         return await collections.delete_item(_COLLECTION, widget_id)
+
+
+async def set_logo(widget_id: str, logo: str) -> Optional[dict]:
+    """Only the logo: a `data:` URI, or "" for none (F1846). None when there is no such widget.
+
+    Its own write, as the key's is below: a save keeps the stored logo, so the logo can't go through one, and every
+    other field is written as stored, not as read before this (one read earlier put back a tab's save made in between).
+    """
+    from core.store import collections
+
+    def with_logo(existing: dict) -> dict:
+        return {**existing, "logo": logo, "updated_at": _now()}
+
+    async with _lock():
+        return await collections.update_item(_COLLECTION, widget_id, with_logo)
 
 
 async def rotate_public_key(widget_id: str) -> Optional[dict]:
