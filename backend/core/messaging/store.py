@@ -68,11 +68,20 @@ async def _load_assignments() -> list[dict]:
     return await collections.load(_ASSIGNMENTS)
 
 
-async def _write_assignments(put: list[dict], delete_ids: list[str] = ()) -> None:
-    """These assignment rows written and those deleted, in one transaction: a reader never sees a channel half moved
-    (two defaults, or none) and no other row is touched."""
+async def _change_assignments(channel_id: str, change):
+    """One channel's assignment rows read, and what `change(ours)` decides written, in one transaction under the
+    channel's guard (F1847): `change` returns (rows to write, ids to delete, result). The default rule (one per
+    channel) is decided from rows read where it is written, so another process changing the channel's agents at once
+    waits for this write on Postgres rather than reading what it is about to replace. A reader never sees a channel
+    half moved, and no other channel's row is touched."""
     from core.store import collections
-    await collections.write_items(_ASSIGNMENTS, {row["id"]: row for row in put}, list(delete_ids))
+
+    def decide(rows: list[tuple[str, dict]]):
+        ours = [a for _key, a in rows if a.get("channel_id") == channel_id]
+        put, delete_ids, result = change(ours)
+        return {row["id"]: row for row in put}, list(delete_ids), result
+
+    return await collections.change_items(_ASSIGNMENTS, channel_id, decide)
 
 
 async def _edit_channel(channel_id: str, edit) -> Optional[dict]:
@@ -267,7 +276,7 @@ async def delete_channel(channel_id: str) -> bool:
     async with _lock():
         if not await collections.delete_item(_COLLECTION, channel_id):
             return False
-        await _write_assignments([], [a["id"] for a in await _load_assignments() if a["channel_id"] == channel_id])
+        await _change_assignments(channel_id, lambda ours: ([], [a["id"] for a in ours], None))
     return True
 
 
@@ -299,37 +308,36 @@ async def assign_channel(channel_id: str, agent_id: str, *, is_default: Optional
 
 
 async def _assign(channel_id: str, agent_id: str, is_default: Optional[bool]) -> dict:
-    assignments = await _load_assignments()
-    ours = [a for a in assignments if a["channel_id"] == channel_id]
-    existing = next(
-        (a for a in ours if a.get("target_type", "agent") == "agent" and a["target_id"] == agent_id),
-        None,
-    )
+    def change(ours: list[dict]):
+        existing = next(
+            (a for a in ours if a.get("target_type", "agent") == "agent" and a["target_id"] == agent_id),
+            None,
+        )
 
-    make_default = is_default if is_default is not None else not ours
-    changed: list[dict] = []
-    if existing is None:
-        existing = {
-            "id": f"asg_{uuid.uuid4().hex[:8]}",
-            "channel_id": channel_id,
-            "target_type": "agent",
-            "target_id": agent_id,
-            "is_default": bool(make_default),
-            "created_at": _now(),
-        }
-        changed.append(existing)
-    elif is_default is not None and bool(existing.get("is_default")) != bool(is_default):
-        existing["is_default"] = bool(is_default)
-        changed.append(existing)
+        make_default = is_default if is_default is not None else not ours
+        changed: list[dict] = []
+        if existing is None:
+            existing = {
+                "id": f"asg_{uuid.uuid4().hex[:8]}",
+                "channel_id": channel_id,
+                "target_type": "agent",
+                "target_id": agent_id,
+                "is_default": bool(make_default),
+                "created_at": _now(),
+            }
+            changed.append(existing)
+        elif is_default is not None and bool(existing.get("is_default")) != bool(is_default):
+            existing["is_default"] = bool(is_default)
+            changed.append(existing)
 
-    if existing.get("is_default"):
-        for a in ours:
-            if a["id"] != existing["id"] and a.get("is_default"):
-                a["is_default"] = False
-                changed.append(a)
+        if existing.get("is_default"):
+            for a in ours:
+                if a["id"] != existing["id"] and a.get("is_default"):
+                    a["is_default"] = False
+                    changed.append(a)
+        return changed, [], existing
 
-    await _write_assignments(changed)
-    return existing
+    return await _change_assignments(channel_id, change)
 
 
 async def unassign_channel(channel_id: str, agent_id: str) -> bool:
@@ -344,30 +352,20 @@ async def unassign_channel(channel_id: str, agent_id: str) -> bool:
 
 
 async def _unassign(channel_id: str, agent_id: str) -> bool:
-    assignments = await _load_assignments()
-    keep: list[dict] = []
-    removed = None
-    for a in assignments:
-        if (
-            removed is None
-            and a["channel_id"] == channel_id
-            and a.get("target_type", "agent") == "agent"
-            and a["target_id"] == agent_id
-        ):
-            removed = a
-        else:
-            keep.append(a)
-    if removed is None:
-        return False
+    def change(ours: list[dict]):
+        removed = next((a for a in ours if a.get("target_type", "agent") == "agent" and a["target_id"] == agent_id),
+                       None)
+        if removed is None:
+            return [], [], False
+        heirs: list[dict] = []
+        if removed.get("is_default"):
+            heir = next((a for a in ours if a["id"] != removed["id"]), None)
+            if heir is not None:
+                heir["is_default"] = True
+                heirs.append(heir)
+        return heirs, [removed["id"]], True
 
-    heirs: list[dict] = []
-    if removed.get("is_default"):
-        heir = next((a for a in keep if a["channel_id"] == channel_id), None)
-        if heir is not None:
-            heir["is_default"] = True
-            heirs.append(heir)
-    await _write_assignments(heirs, [removed["id"]])
-    return True
+    return await _change_assignments(channel_id, change)
 
 
 async def set_assignments(
@@ -402,44 +400,40 @@ async def set_assignments(
 async def _set_assignments(channel_id: str, agent_ids: list[str], default_agent_id: Optional[str]) -> list[dict]:
     from core.store import collections
 
-    assignments = await _load_assignments()
-    ours = {
-        a["target_id"]: a
-        for a in assignments
-        if a["channel_id"] == channel_id and a.get("target_type", "agent") == "agent"
-    }
-
     wanted: list[str] = []
     for agent_id in agent_ids:
         if agent_id and agent_id not in wanted:
             wanted.append(agent_id)
 
-    surviving_default = next(
-        (aid for aid in wanted if ours.get(aid, {}).get("is_default")), None
-    )
-    if default_agent_id in wanted:
-        chosen = default_agent_id
-    elif surviving_default:
-        chosen = surviving_default
-    else:
-        chosen = wanted[0] if wanted else None
+    def change(assigned: list[dict]):
+        ours = {a["target_id"]: a for a in assigned if a.get("target_type", "agent") == "agent"}
+        surviving_default = next(
+            (aid for aid in wanted if ours.get(aid, {}).get("is_default")), None
+        )
+        if default_agent_id in wanted:
+            chosen = default_agent_id
+        elif surviving_default:
+            chosen = surviving_default
+        else:
+            chosen = wanted[0] if wanted else None
 
-    rows: list[dict] = []
-    for agent_id in wanted:
-        row = ours.get(agent_id) or {
-            "id": f"asg_{uuid.uuid4().hex[:8]}",
-            "channel_id": channel_id,
-            "target_type": "agent",
-            "target_id": agent_id,
-            "created_at": _now(),
-        }
-        row["is_default"] = agent_id == chosen
-        rows.append(row)
+        rows: list[dict] = []
+        for agent_id in wanted:
+            row = ours.get(agent_id) or {
+                "id": f"asg_{uuid.uuid4().hex[:8]}",
+                "channel_id": channel_id,
+                "target_type": "agent",
+                "target_id": agent_id,
+                "created_at": _now(),
+            }
+            row["is_default"] = agent_id == chosen
+            rows.append(row)
 
-    kept = {row["id"] for row in rows}
-    gone = [a["id"] for a in assignments if a["channel_id"] == channel_id
-            and a.get("target_type", "agent") == "agent" and a["id"] not in kept]
-    await _write_assignments(rows, gone)
+        kept = {row["id"] for row in rows}
+        gone = [a["id"] for a in assigned if a.get("target_type", "agent") == "agent" and a["id"] not in kept]
+        return rows, gone, rows
+
+    rows = await _change_assignments(channel_id, change)
 
     # The join has now spoken for this channel, so the legacy scalar must stop
     # answering — permanently, not just while rows exist. Without this, removing

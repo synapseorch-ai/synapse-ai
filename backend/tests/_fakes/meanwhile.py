@@ -15,7 +15,8 @@ from __future__ import annotations
 import asyncio
 
 #: The collections writes an act may make first.
-WRITES = ("save", "put_item", "update_item", "change_item", "add_item", "write_items", "delete_item", "save_one")
+WRITES = ("save", "put_item", "update_item", "change_item", "add_item", "write_items", "change_items", "delete_item",
+          "save_one")
 #: How long the act waits for the other writer before it goes on (the other writer is then held by the act's lock).
 HELD = 1.5
 BY = ["this-process", "another-process"]

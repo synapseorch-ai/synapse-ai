@@ -304,6 +304,56 @@ async def write_items(name: str, put: dict[str, dict] | None = None, delete_keys
             )
 
 
+async def change_items(name: str, guard: str, change: Callable[[list[tuple[str, dict]]], tuple]) -> Any:
+    """`name`'s items read, and what `change(items)` returns written, in one transaction, and nothing else (F1847).
+
+    `change` gets every item as stored (key, value; values as stored, no reference resolved: for items that hold
+    none) and returns `(put, delete_keys, result)`: the items to write by key, the keys to delete, and what this call
+    returns. A rule decided from the items read (a channel's one default agent) holds against every writer that names
+    the same `guard`: on Postgres a transaction-scoped advisory lock on the tenant, `name` and `guard` is taken before
+    the read and held to the commit, so another process changing them waits for this write and reads after it. SQLite
+    has no such lock: there it holds only for a caller that keeps a lock of its own around this call, in one process.
+    """
+    import copy
+
+    from sqlalchemy import text
+
+    from core.store import session, upsert
+    from core.store.models import CollectionDB
+
+    tenant = get_tenant()
+    async with session() as s:
+        dialect = s.bind.dialect.name if s.bind is not None else "postgresql"
+        if dialect == "postgresql":
+            await s.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:guard, 0))"),
+                            {"guard": f"{tenant}\x1f{name}\x1f{guard}"})
+        rows = (
+            await s.execute(
+                select(CollectionDB.key, CollectionDB.value)
+                .where(CollectionDB.tenant_id == tenant, CollectionDB.collection == name)
+                .order_by(CollectionDB.created_at, CollectionDB.key)
+            )
+        ).all()
+        put, delete_keys, result = change([(row.key, copy.deepcopy(row.value)) for row in rows])
+        for key, item in (put or {}).items():
+            await upsert(
+                s,
+                CollectionDB,
+                values={"tenant_id": tenant, "collection": name, "key": key, "value": item},
+                index_elements=["tenant_id", "collection", "key"],
+                update=["value"],
+            )
+        if delete_keys:
+            await s.execute(
+                delete(CollectionDB).where(
+                    CollectionDB.tenant_id == tenant,
+                    CollectionDB.collection == name,
+                    CollectionDB.key.in_(list(delete_keys)),
+                )
+            )
+    return result
+
+
 async def delete_item(name: str, key: str) -> bool:
     """Remove one item of `name`. False when there was none."""
     from core.store import session
