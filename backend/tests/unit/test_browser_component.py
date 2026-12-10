@@ -228,12 +228,12 @@ async def test_closing_an_owner_closes_its_browser():
 
 async def test_the_tools_carry_the_components_tags(tmp_path, monkeypatch):
     # With no committed list (a development tree), the component lists them; either way the tags are the gate's.
-    monkeypatch.setattr(browser_client, "_SCHEMAS", tmp_path / "none.json")
-    tools = browser_client.BrowserTools(_FakeHost())
-    listed = (await tools.list_tools()).tools
-    assert listed[0].name == "browser_snapshot"
-    assert listed[0].annotations.readOnlyHint is True and listed[0].annotations.destructiveHint is False
-    monkeypatch.undo()
+    with monkeypatch.context() as patched:
+        patched.setattr(browser_client, "_SCHEMAS", tmp_path / "none.json")
+        tools = browser_client.BrowserTools(_FakeHost())
+        listed = (await tools.list_tools()).tools
+        assert listed[0].name == "browser_snapshot"
+        assert listed[0].annotations.readOnlyHint is True and listed[0].annotations.destructiveHint is False
     committed = {t.name: t for t in (await browser_client.BrowserTools(_FakeHost()).list_tools()).tools}
     assert committed["browser_snapshot"].annotations.readOnlyHint is True
     assert not committed["browser_click"].annotations.readOnlyHint

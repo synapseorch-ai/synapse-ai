@@ -305,10 +305,11 @@ async def test_an_edit_of_one_deleted_meanwhile_is_refused_not_made_again(monkey
             assert await delete(item_id)
         return found
 
-    monkeypatch.setattr(evals_store, check, there_then_deleted)
-    with pytest.raises(service.EvalsRefused) as refused:
-        await save(edit, made["id"])
-    monkeypatch.undo()
+    # Only the check is put back after the save: the test's own store stays, so the read below is of it (F1850).
+    with monkeypatch.context() as patched:
+        patched.setattr(evals_store, check, there_then_deleted)
+        with pytest.raises(service.EvalsRefused) as refused:
+            await save(edit, made["id"])
 
     assert refused.value.status == 404
     assert made["id"] not in {item["id"] for item in await listed()}, "the deleted one was made again by the edit"
