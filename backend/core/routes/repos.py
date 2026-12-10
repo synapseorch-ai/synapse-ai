@@ -71,11 +71,12 @@ async def get_repos():
     repos = await load_repos()
 
     # What this read settles is written back field by field, each repo on its own (F1847): never the list as read.
-    settled: dict[str, dict] = {}
+    # Each repo's settled fields, and the status they were settled from.
+    settled: dict[str, tuple[object, dict]] = {}
 
     def note(repo: dict, **fields) -> None:
+        settled.setdefault(repo["id"], (repo.get("status"), {}))[1].update(fields)
         repo.update(fields)
-        settled.setdefault(repo["id"], {}).update(fields)
 
     if load_settings().get("embed_code", False):
         try:
@@ -118,8 +119,18 @@ async def get_repos():
             if r.get("status") == "error":
                 note(r, status="pending")
 
-    for repo_id, fields in settled.items():
-        await change_repo(repo_id, lambda stored, fields=fields: {**stored, **fields})
+    for repo_id, (read, fields) in settled.items():
+        # Only over the status this read settled from (F1847): one the indexer or a door set since ("indexed" as a
+        # pass ends, "indexing" as one starts) is newer than this read, and stands; the list then says what is stored.
+        def settle(stored: dict, read=read, fields=fields) -> dict:
+            return {**stored, **fields} if stored.get("status") == read else stored
+
+        now = await change_repo(repo_id, settle)
+        if now is not None:
+            for repo in repos:
+                if repo.get("id") == repo_id:
+                    repo.clear()
+                    repo.update(now)
     return repos
 
 @router.post("/api/repos")
