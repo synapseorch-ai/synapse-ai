@@ -1,5 +1,5 @@
 """
-Dialect-aware INSERT ... ON CONFLICT DO UPDATE.
+Dialect-aware INSERT ... ON CONFLICT DO UPDATE (`upsert`), and DO NOTHING (`insert_new`).
 
 Both SQLite and Postgres support upsert with the same semantics, but through
 two different constructs — ``sqlalchemy.dialects.sqlite.insert`` and
@@ -42,3 +42,26 @@ async def upsert(
         set_={name: getattr(stmt.excluded, name) for name in columns},
     )
     await session.execute(stmt)
+
+
+async def insert_new(
+    session: AsyncSession,
+    model: Any,
+    values: dict,
+    index_elements: Sequence[str],
+) -> bool:
+    """Insert `values` into `model` only when no row holds its `index_elements`; True when it was inserted.
+
+    What is there is never written over: for a row made once under a fixed key, which someone may have changed
+    since it was found missing. `RETURNING` says whether the row went in, the same way on both dialects.
+    """
+    dialect = session.bind.dialect.name if session.bind is not None else "postgresql"
+    insert = _sqlite_insert if dialect == "sqlite" else _pg_insert
+
+    stmt = (
+        insert(model)
+        .values(**values)
+        .on_conflict_do_nothing(index_elements=list(index_elements))
+        .returning(*(getattr(model, name) for name in index_elements))
+    )
+    return (await session.execute(stmt)).first() is not None

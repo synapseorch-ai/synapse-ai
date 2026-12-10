@@ -9,8 +9,12 @@ one table rather than getting five schemas — see `CollectionDB`.
 The API is deliberately list-shaped, because that is what every caller wants
 and what the JSON files provided: `load(name)` returns the items in insertion
 order, `save(name, items)` replaces them. The one difference from the files is
-that a replace is a diff rather than a truncate-and-rewrite, so two writers do
-not silently drop each other's rows for collections that grow.
+that a replace is a diff rather than a truncate-and-rewrite. It is still a
+replace: a caller that loads the list, changes one item and saves it deletes a
+row another writer made in between and puts back one it changed or deleted. A
+collection two writers may change at once writes one item at a time instead
+(`put_item`, `add_item`, `update_item`, `delete_item`): the widgets, the evals
+documents (F1844), the browser's recordings.
 
 Singletons — personal details is one document, not a list — use `load_one` /
 `save_one`, which store it under an empty key.
@@ -128,7 +132,9 @@ async def save(name: str, items: list[dict], key_field: str = "id") -> None:
     """Replace `name` with `items`, keyed by `key_field`.
 
     Items without the key field fall back to their position, which keeps
-    list-shaped collections that never had ids working unchanged.
+    list-shaped collections that never had ids working unchanged. Every row
+    `items` lacks is deleted, so `items` read earlier undoes whatever another
+    writer did since (F1844): to change one item, write that item.
     """
     from core.store import session, upsert
     from core.store.models import CollectionDB
@@ -193,6 +199,22 @@ async def put_item(name: str, key: str, item: dict) -> None:
             values={"tenant_id": get_tenant(), "collection": name, "key": key, "value": item},
             index_elements=["tenant_id", "collection", "key"],
             update=["value"],
+        )
+
+
+async def add_item(name: str, key: str, item: dict) -> bool:
+    """Write one item of `name` only when there is none under `key`; True when it was written, False when one was
+    there (and is left as it was). For an item made once under a fixed key, which someone may have changed since it
+    was found missing: the judge's built-in rubric (F1844)."""
+    from core.store import insert_new, session
+    from core.store.models import CollectionDB
+
+    async with session() as s:
+        return await insert_new(
+            s,
+            CollectionDB,
+            values={"tenant_id": get_tenant(), "collection": name, "key": key, "value": item},
+            index_elements=["tenant_id", "collection", "key"],
         )
 
 

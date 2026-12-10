@@ -17,7 +17,8 @@ Layout
 ------
 ``models``   the tables. Dialect-portable; no Postgres-only types.
 ``engine``   connection, session factory, ``init_db``.
-``upsert``   ``INSERT ... ON CONFLICT DO UPDATE`` for either dialect.
+``upsert``   ``INSERT ... ON CONFLICT DO UPDATE`` (``upsert``) and ``DO NOTHING`` (``insert_new``) for either
+             dialect.
 """
 from core.store.engine import (
     build_engine,
@@ -32,7 +33,7 @@ from core.store.engine import (
     set_store,
 )
 from core.store.models import DEFAULT_TENANT, Base
-from core.store.upsert import upsert
+from core.store.upsert import insert_new, upsert
 
 __all__ = [
     "Base",
@@ -43,6 +44,7 @@ __all__ = [
     "get_session",
     "get_store",
     "init_db",
+    "insert_new",
     "is_sqlite",
     "reset_store",
     "session",

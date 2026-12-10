@@ -24,8 +24,11 @@ regression.
 """
 from __future__ import annotations
 
+import asyncio
+import copy
 import time
 import uuid
+from collections.abc import Callable
 from typing import Optional
 
 RUBRICS = "rubrics"
@@ -48,6 +51,41 @@ DEFAULT_SCALE = {"min": 0.0, "max": 10.0}
 #: say. Ten is long enough to absorb one unlucky run and short enough that a
 #: genuine improvement becomes the new normal within a working day.
 DEFAULT_BASELINE_RUNS = 10
+
+#: Every write here, one at a time in this process (F1844). Each rubric, set and count is its own row, read and written
+#: in one step (`collections.update_item`): Postgres holds that across processes with a row lock, and this lock holds it
+#: on SQLite, which has none. One lock per running event loop: an asyncio lock belongs to the loop that first waits on
+#: it, and any other loop waiting on it is refused ("is bound to a different event loop"); `core.store.engine` keeps
+#: its first-use lock the same way (F1529).
+_held: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
+
+
+def _lock() -> asyncio.Lock:
+    global _held
+    loop = asyncio.get_running_loop()
+    if _held is None or _held[0] is not loop:
+        _held = (loop, asyncio.Lock())
+    return _held[1]
+
+
+async def _write_one(name: str, key: str, edit: Callable[[dict], dict], fresh: dict) -> dict:
+    """`edit(stored)` written over the row under `key`, read and written in one step; `fresh` when there is none.
+
+    One row, never the list (F1844): a write of the whole list put every row back as this writer had read it, and
+    deleted every row its read did not have, so a rubric, set or count made, changed or deleted by anyone else in the
+    meantime was undone.
+    """
+    from core.store import collections
+
+    async with _lock():
+        for _ in range(3):
+            written = await collections.update_item(name, key, edit)
+            if written is not None:
+                return written
+            if await collections.add_item(name, key, fresh):
+                return fresh
+            # Made by another process between the two steps: this write is an edit of it after all.
+    raise RuntimeError(f"{name} {key!r} was made and deleted again while it was being written")
 
 
 def _now() -> str:
@@ -174,36 +212,48 @@ async def get_rubric(rubric_id: str) -> Optional[dict]:
 
 
 async def save_rubric(rubric: dict) -> dict:
-    """Create or update, minting a new version when the scoring surface moved."""
-    from core.store import collections
+    """Create or update, minting a new version when the scoring surface moved.
 
-    data = await load_rubrics()
+    Only this rubric's row is written, and its version is decided from the rubric as stored at the write (F1844): two
+    scoring changes that overlap each mint their own.
+    """
     rubric = clean_rubric(rubric)
     now = _now()
+    rubric_id = str(rubric.get("id") or _new_id("rub"))
 
-    idx = next((i for i, r in enumerate(data) if r.get("id") == rubric.get("id")), None)
-    if idx is None:
-        rubric["id"] = rubric.get("id") or _new_id("rub")
-        rubric["version"] = 1
-        rubric["created_at"] = now
-        rubric["updated_at"] = now
-        data.append(rubric)
-    else:
-        existing = data[idx]
-        _carry_criterion_ids(rubric, existing)
-        rubric["created_at"] = existing.get("created_at", now)
-        rubric["updated_at"] = now
+    def edited(existing: dict) -> dict:
+        edit = copy.deepcopy(rubric)
+        edit["id"] = rubric_id
+        _carry_criterion_ids(edit, existing)
+        edit["created_at"] = existing.get("created_at", now)
+        edit["updated_at"] = now
         previous = int(existing.get("version") or 1)
         # The version is the store's to decide, never the caller's: a client
         # that could set it could make two different rubrics claim to be the
         # same one, and every score taken under either becomes unreadable.
-        rubric["version"] = (
-            previous + 1 if scoring_surface(rubric) != scoring_surface(existing) else previous
-        )
-        data[idx] = rubric
+        edit["version"] = previous + 1 if scoring_surface(edit) != scoring_surface(existing) else previous
+        return edit
 
-    await collections.save(RUBRICS, data)
-    return rubric
+    fresh = {**rubric, "id": rubric_id, "version": 1, "created_at": now, "updated_at": now}
+    return await _write_one(RUBRICS, rubric_id, edited, fresh)
+
+
+async def seed_rubric(rubric: dict) -> dict:
+    """A built-in rubric (its own fixed `id`), written only when there is none with that id: the rubric as stored.
+
+    Found missing, it may still be made before this writes (another knowledge eval at once) and a person may edit it,
+    and nothing a person changed is ever written over (F1844).
+    """
+    from core.store import collections
+
+    rubric = clean_rubric(rubric)
+    now = _now()
+    fresh = {**rubric, "version": 1, "created_at": now, "updated_at": now}
+    async with _lock():
+        if await collections.add_item(RUBRICS, fresh["id"], fresh):
+            return fresh
+    # Deleted again before it could be read: the built-in as it ships still grades this run.
+    return await get_rubric(fresh["id"]) or fresh
 
 
 async def delete_rubric(rubric_id: str) -> bool:
@@ -211,16 +261,15 @@ async def delete_rubric(rubric_id: str) -> bool:
 
     They carry their own `rubric_id` and `rubric_version` and remain a true
     record of what was judged; deleting them would be rewriting history to
-    tidy up, which is the thing this feature exists not to do.
+    tidy up, which is the thing this feature exists not to do. Only its own row
+    goes (F1844).
     """
     from core.store import collections
 
-    data = await load_rubrics()
-    remaining = [r for r in data if r.get("id") != rubric_id]
-    if len(remaining) == len(data):
+    if not rubric_id:
         return False
-    await collections.save(RUBRICS, remaining)
-    return True
+    async with _lock():
+        return await collections.delete_item(RUBRICS, rubric_id)
 
 
 # ── golden sets ──────────────────────────────────────────────────────────────
@@ -262,48 +311,34 @@ async def get_suite(suite_id: str) -> Optional[dict]:
 
 
 async def save_suite(suite: dict) -> dict:
-    from core.store import collections
-
-    data = await load_suites()
+    """Create or update one golden set: only its row (F1844)."""
     suite = clean_suite(suite)
     now = _now()
+    suite_id = str(suite.get("id") or _new_id("set"))
 
-    idx = next((i for i, s in enumerate(data) if s.get("id") == suite.get("id")), None)
-    if idx is None:
-        suite["id"] = suite.get("id") or _new_id("set")
-        suite["created_at"] = now
-        suite["updated_at"] = now
-        data.append(suite)
-    else:
-        suite["created_at"] = data[idx].get("created_at", now)
-        suite["updated_at"] = now
-        data[idx] = suite
+    def edited(existing: dict) -> dict:
+        return {**suite, "id": suite_id, "created_at": existing.get("created_at", now), "updated_at": now}
 
-    await collections.save(SUITES, data)
-    return suite
+    fresh = {**suite, "id": suite_id, "created_at": now, "updated_at": now}
+    return await _write_one(SUITES, suite_id, edited, fresh)
 
 
 async def delete_suite(suite_id: str) -> bool:
     from core.store import collections
 
-    data = await load_suites()
-    remaining = [s for s in data if s.get("id") != suite_id]
-    if len(remaining) == len(data):
+    if not suite_id:
         return False
-    await collections.save(SUITES, remaining)
-    return True
+    async with _lock():
+        return await collections.delete_item(SUITES, suite_id)
 
 
 async def next_run_number(orch_id: str) -> int:
     """This finished run's number among its workflow's, for a judge sample (D340 F): 1, 2, 3… A count per workflow,
-    kept in the store, read and written once: never a listing of its runs, which an hourly workflow has thousands of."""
-    from core.store import collections
+    kept in the store, read and written once: never a listing of its runs, which an hourly workflow has thousands of.
+    Each workflow's count is its own row, counted up where it is stored (F1844): two runs finishing at once are 2 and
+    3, never both 2."""
+    def counted(existing: dict) -> dict:
+        return {**existing, "id": orch_id, "count": int(existing.get("count") or 0) + 1}
 
-    data = list(await collections.load(JUDGE_COUNTS) or [])
-    row = next((r for r in data if isinstance(r, dict) and r.get("id") == orch_id), None)
-    if row is None:
-        row = {"id": orch_id, "count": 0}
-        data.append(row)
-    row["count"] = int(row.get("count") or 0) + 1
-    await collections.save(JUDGE_COUNTS, data)
-    return row["count"]
+    row = await _write_one(JUDGE_COUNTS, orch_id, counted, {"id": orch_id, "count": 1})
+    return int(row["count"])
