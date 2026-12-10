@@ -10,6 +10,7 @@ these stay self-hosted's.
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from core.chat_widgets import branding as _branding
@@ -161,6 +162,19 @@ def _named(name: str):
 _KNOWLEDGE_WORDS = frozenset({"knowledge", "knowledge base", "knowledge bases", "its knowledge", "the knowledge base"})
 #: Where a base is opened to visitors, in the screen's words.
 _OPEN_IT = "Knowledge → its settings → Visitors may search it"
+#: A tool's name with something after it: "search_knowledge:Help pages", "read_knowledge(Help pages)" (F1832).
+_WRITTEN_WITH = re.compile(r"(?P<tool>[a-z_]+)\s*[:/(](?P<what>[^()]+)\)?")
+
+
+def _base_written_in(name: str, knowledge_tools: tuple[str, ...]) -> str:
+    """The base a knowledge tool's name carries ("search_knowledge:Help pages" → "Help pages"), else `name` as it is
+    (F1832). A model writes the base into the tool's name though told to name the base alone; both mean the same
+    search. Only Knowledge's own tools are read so: another tool's name with a base beside it stays as written, and is
+    refused by it."""
+    written = _WRITTEN_WITH.fullmatch(name)
+    if written and written["tool"] in knowledge_tools and written["what"].strip():
+        return written["what"].strip()
+    return name
 
 
 async def _agent_knowledge(agent_id: str) -> tuple[str, list]:
@@ -182,10 +196,10 @@ async def reachable_visitor_tools(agent_id: str, names: list[str], choices: list
     """`names`, each with its category, when the agent's visitor turn can reach every one; else the ones it can't, by
     name (TRI1, F1262: a card never lets a visitor hold a tool by a name the agent doesn't have).
 
-    A knowledge base the agent answers from, named by its name (or "knowledge"), is the two tools a visitor's turn
-    searches it with (F1570: "visitors may only search the help pages" made a widget that could read nothing); one not
-    open to visitors is refused with where to open it. A name a visitor never holds (memory, boards) is refused by
-    name, never dropped."""
+    A knowledge base the agent answers from, named by its name or id (or "knowledge"), or written after a knowledge
+    tool's name ("search_knowledge:Help pages", F1832), is the two tools a visitor's turn searches it with (F1570:
+    "visitors may only search the help pages" made a widget that could read nothing); one not open to visitors is
+    refused with where to open it. A name a visitor never holds (memory, boards) is refused by name, never dropped."""
     from core.knowledge.agent_contract import READ_TOOL, SEARCH_TOOL
 
     choices = choices if choices is not None else await visitor_tool_choices(agent_id)
@@ -205,8 +219,9 @@ async def reachable_visitor_tools(agent_id: str, names: list[str], choices: list
             continue
         if bases is None:
             bases = (await _agent_knowledge(agent_id))[1]
-        folded = name.casefold()
-        named = [kb for kb in bases if str(kb.name).strip().casefold() == folded] or \
+        meant = _base_written_in(name, (SEARCH_TOOL, READ_TOOL))
+        folded = meant.casefold()
+        named = [kb for kb in bases if str(kb.name).strip().casefold() == folded or str(kb.id) == meant] or \
             (bases if folded in _KNOWLEDGE_WORDS else [])
         searches = [t for t in (SEARCH_TOOL, READ_TOOL) if t in known]
         if named and not any(kb.visitor_access for kb in named):

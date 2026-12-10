@@ -121,6 +121,56 @@ async def test_an_unknown_name_says_how_to_let_visitors_search():
     assert "search the help pages" in said["error"] and "Help pages" in said["error"], said
 
 
+# ── a knowledge tool written with the base it searches (F1832) ───────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("named", ["search_knowledge:Help pages", "read_knowledge: help pages",
+                                   "search_knowledge(Help pages)", "search_knowledge/Help pages",
+                                   "search_knowledge:" + HELP.id])
+async def test_a_knowledge_tool_written_with_its_base_is_that_bases_search(named):
+    """A model may write the base into the tool's name; the base it names is what was meant, as when named alone."""
+    await _support(HELP)
+    said, cards = await _prepare({"action": "widget_create", "name": "Harborpine help", "agent": "Harborpine Support",
+                                  "sites": ["https://harborpine.com"], "visitor_tools": [named]})
+    assert "error" not in said, said
+    [card] = cards
+    assert card["buttons"][0]["arguments"]["visitor_tools"] == ["search_knowledge", "read_knowledge"]
+    assert "can't search" not in card["detail"]
+
+
+async def test_both_knowledge_tools_written_with_the_base_are_each_held_once():
+    await _support(HELP)
+    said, [card] = await _prepare({"action": "widget_create", "name": "Harborpine help", "agent": "Harborpine Support",
+                                   "visitor_tools": ["search_knowledge:Help pages", "read_knowledge:Help pages"]})
+    assert "error" not in said, said
+    assert card["buttons"][0]["arguments"]["visitor_tools"] == ["search_knowledge", "read_knowledge"]
+
+
+async def test_a_knowledge_tool_written_with_a_base_the_agent_lacks_is_refused_naming_its_own():
+    await _support(HELP)
+    said, cards = await _prepare({"action": "widget_create", "name": "Harborpine help", "agent": "Harborpine Support",
+                                  "visitor_tools": ["search_knowledge:Price list"]})
+    assert cards == []
+    assert "search_knowledge:Price list" in said["error"] and '"Help pages"' in said["error"], said
+
+
+async def test_a_knowledge_tool_written_with_a_closed_base_says_how_to_open_it():
+    await _support(HELP_CLOSED)
+    said, cards = await _prepare({"action": "widget_create", "name": "Harborpine help", "agent": "Harborpine Support",
+                                  "visitor_tools": ["search_knowledge:Help pages"]})
+    assert cards == []
+    assert '"Help pages" is not open to visitors' in said["error"], said
+
+
+@pytest.mark.parametrize("named", ["remember:Help pages", "Help pages:search_knowledge", "search_knowledge:"])
+async def test_only_a_knowledge_tool_with_a_base_after_it_is_read_as_that_base(named):
+    """Another tool's name with a base beside it is not a search of that base: it is refused by name, as it reads."""
+    await _support(HELP)
+    said, cards = await _prepare({"action": "widget_create", "name": "Harborpine help", "agent": "Harborpine Support",
+                                  "visitor_tools": [named]})
+    assert cards == []
+    assert named in said["error"], said
+
+
 # ── what a card says when visitors can't search ───────────────────────────────────────────────────────────────────────
 
 async def test_a_widget_whose_visitors_cant_search_its_agents_knowledge_says_so():
