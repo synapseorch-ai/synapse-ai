@@ -160,18 +160,44 @@ def _rubric_payload(args: dict, before: dict | None = None) -> dict:
     return {**keep, **given}
 
 
-async def _rubric_call(args: dict) -> tuple[dict, str | None, dict | None]:
-    """What saving it writes: the body, the rubric it edits, and the workflow it attaches to."""
+async def _rubric_call(args: dict) -> tuple[dict, dict | None, dict | None]:
+    """What saving it writes: the body, the rubric it edits (as read), and the workflow it attaches to."""
     before = await _rubric(args["rubric"]) if str(args.get("rubric") or "").strip() else None
     body = _held(service.rubric_body, _rubric_payload(args, before))
     flow = await _workflow(args["workflow"]) if str(args.get("workflow") or "").strip() else None
-    return body, (before or {}).get("id"), flow
+    return body, before, flow
+
+
+async def _edited_rubric(args: dict, body: dict, before: dict) -> dict:
+    """An edit written over the rubric as read here, never over one saved since (F1845).
+
+    What the call does not name is kept from the rubric as read, so written over a newer save it would put back the
+    criteria and thresholds that save changed, and mint a scoring version holding the old ones. So it names the copy it
+    read (`seen`): refused because a newer one was saved, the rubric is read again and the edit made once more over
+    it; refused again, nothing is written."""
+    for attempt in (1, 2):
+        try:
+            return await service.save_rubric(body, before["id"], seen=service.rubric_etag(before))
+        except service.EvalsRefused as exc:
+            if exc.status != 409:
+                raise ToolRefusal(exc.detail) from None
+        if attempt == 1:
+            before = await _rubric(before["id"])
+            body = _held(service.rubric_body, _rubric_payload(args, before))
+    raise ToolRefusal(f'The rubric "{before.get("name")}" was changed while this edit was being saved, and again when '
+                      "it was tried once more, so nothing was saved. Read it again, then make the change.")
 
 
 async def _save_rubric(caller: Any, args: dict) -> dict:
-    body, rubric_id, flow = await _rubric_call(args)
+    body, before, flow = await _rubric_call(args)
+    rubric_id = (before or {}).get("id")
     host = _hosted("save_rubric")
-    rubric = await (host(caller, body, rubric_id) if host else _done(service.save_rubric(body, rubric_id)))
+    if host is not None:
+        rubric = await host(caller, body, rubric_id)
+    elif before is None:
+        rubric = await _done(service.save_rubric(body))
+    else:
+        rubric = await _edited_rubric(args, body, before)
     out: dict[str, Any] = {"rubric": rubric}
     if flow is not None:
         out["attached"] = await _attach(caller, flow["id"], rubric["id"], args.get("judge_every"))
@@ -197,8 +223,8 @@ def _criteria_words(rubric: dict) -> str:
 
 
 async def _preview_save_rubric(caller: Any, args: dict) -> dict:
-    body, rubric_id, flow = await _rubric_call(args)
-    out = {"saves": f'the rubric "{body["name"]}"' + (" (an edit, as a new version)" if rubric_id else ""),
+    body, before, flow = await _rubric_call(args)
+    out = {"saves": f'the rubric "{body["name"]}"' + (" (an edit, as a new version)" if before else ""),
            "criteria": _criteria_words(body)}
     if flow is not None:
         every = args.get("judge_every") or flow.get("judge_every") or 1
@@ -252,9 +278,16 @@ async def _cases_call(args: dict) -> tuple[dict, str | None]:
 
 async def _save_cases(caller: Any, args: dict) -> dict:
     body, suite_id = await _cases_call(args)
+    added = [c for c in args.get("cases") or [] if isinstance(c, dict)]
     host = _hosted("save_suite")
-    suite = await (host(caller, body, suite_id) if host else _done(service.save_suite(body, suite_id, whole=True)))
-    return {"golden_set": suite, "added": len([c for c in args.get("cases") or [] if isinstance(c, dict)])}
+    if host is not None:
+        suite = await host(caller, body, suite_id)
+    elif suite_id:
+        # Added to the set as it is stored when written, never written back whole from the read above (F1845).
+        suite = await _done(service.add_cases(suite_id, added, name=str(args.get("name") or "").strip() or None))
+    else:
+        suite = await _done(service.save_suite(body, None, whole=True))
+    return {"golden_set": suite, "added": len(added)}
 
 
 async def _preview_save_cases(caller: Any, args: dict) -> dict:

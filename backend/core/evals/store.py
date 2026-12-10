@@ -330,6 +330,30 @@ async def save_suite(suite: dict, *, create: bool = True,
     return await _write_one(SUITES, suite_id, edited, fresh)
 
 
+class SetFull(ValueError):
+    """More cases than a golden set holds (`MAX_CASES`): nothing was written."""
+
+
+async def add_cases(suite_id: str, cases: list[dict], *, name: str | None = None) -> dict | None:
+    """`cases` added after one golden set's cases as stored, in the write's own step (F1845), and its `name` when one
+    is given: None when the set is gone (deleted since it was read; never made again), `SetFull` when they would be
+    more than it holds. Never the set as read earlier and written back whole: a case added or deleted meanwhile (a
+    second save at once, the screen's editor) would be lost or come back."""
+    added = clean_suite({"cases": cases})["cases"]
+    now = _now()
+
+    def edited(existing: dict) -> dict:
+        held = [*(existing.get("cases") or []), *added]
+        if len(held) > MAX_CASES:
+            raise SetFull(f"A golden set holds at most {MAX_CASES} cases.")
+        out = {**existing, "id": suite_id, "cases": held, "updated_at": now}
+        if name:
+            out["name"] = str(name)[:MAX_NAME_CHARS]
+        return out
+
+    return await _write_one(SUITES, suite_id, edited, None)
+
+
 async def delete_suite(suite_id: str) -> bool:
     from core.store import collections
 

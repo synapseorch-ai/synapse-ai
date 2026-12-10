@@ -205,6 +205,23 @@ async def save_suite(payload: dict, suite_id: str | None = None, *, whole: bool 
     return saved
 
 
+async def add_cases(suite_id: str, cases: list[dict], *, name: str | None = None) -> dict:
+    """Add approved cases to a golden set (Synapse AI's card, MCP): appended to its cases as stored when it is written,
+    never to the copy read before (F1845), so two adds at once keep both and a case the screen deleted meanwhile stays
+    deleted. Every one is kept or none: more than a set holds is refused, never cut (F1255)."""
+    stored = await get_suite(suite_id)
+    suite_body({"name": name or stored.get("name") or "Golden set",
+                "orchestration_id": stored.get("orchestration_id") or "-", "cases": cases}, whole=True)
+    try:
+        saved = await evals_store.add_cases(suite_id, cases, name=name)
+    except evals_store.SetFull as exc:
+        raise EvalsRefused(str(exc), 422) from None
+    if saved is None:
+        # Deleted between the read above and the write: never made again (F1844).
+        raise EvalsRefused("Set not found", 404)
+    return saved
+
+
 async def delete_suite(suite_id: str) -> None:
     """Its past runs stay. Never one that is running (F508)."""
     from core.evals import suites as suites_mod
