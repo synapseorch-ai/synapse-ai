@@ -9,6 +9,10 @@ one of its writers still held the old one, and two writers were in at once (F184
 What it holds: one writer at a time among the coroutines of one loop. Two loops each have their own lock, so they do
 not exclude each other, and nothing here reaches another process: a store that needs a read and its write to be one
 step across processes needs the database to hold it (a row lock on Postgres; SQLite has none).
+
+A lock that was ever waited on keeps its loop (`_loop`), so the map's weak key alone never let a finished loop go: its
+own lock, held by the map, kept it alive for the life of the process. A loop that has closed runs nothing again, so it
+is dropped from the map when the next loop asks for its lock.
 """
 from __future__ import annotations
 
@@ -30,5 +34,7 @@ class LoopLock:
         with self._guard:
             lock = self._locks.get(loop)
             if lock is None:
+                for closed in [other for other in self._locks if other.is_closed()]:
+                    del self._locks[closed]
                 lock = self._locks[loop] = asyncio.Lock()
         return lock
