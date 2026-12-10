@@ -4,13 +4,13 @@
  * Each rubric and golden set is read with an `etag` (a hash of what its save writes, as stored), and the editor sends
  * the one it opened on back as `If-Match` with its save. The API refuses an etag that is not the stored one (409
  * `{message, version}`, as a widget's, `isStaleSave`) and writes nothing: a second tab, or an editor left open while
- * someone else saved, no longer puts back every criterion, threshold or case changed since. The screen reads again at
- * once and reopens the editor on what is stored, so the words say what to do next.
+ * someone else saved, no longer puts back every criterion, threshold or case changed since. The editor keeps what was
+ * typed and says so, with one button that reads again and reopens it on what is stored.
  */
 export { isStaleSave } from './widgetSave';
 
 export const STALE_EVAL =
-    'This was changed since you opened it, so nothing was saved. It now shows the latest: make your change again, then save.';
+    'This was changed since you opened it, so nothing was saved. What you typed is still here: load the saved copy, then make your change again.';
 
 /** The header a save sends for the copy it read; none for a copy read without an etag (an older server). */
 export function ifMatch(etag: string | undefined): Record<string, string> {

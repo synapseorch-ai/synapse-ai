@@ -184,8 +184,9 @@ def test_a_whole_number_reads_the_same_etag_however_it_was_stored():
 
 def test_the_screen_names_the_copy_it_read_and_takes_one_save_at_a_time():
     """Each editor sends the etag it opened on (moved only by its own saves and by Cancel, which makes the draft again
-    from the copy shown; never by the set poll's reads), takes one save at a time, and on a refusal for being out of
-    date reads again and reopens on the latest. The screen shows a list read only if no read started after it has
+    from the copy shown; never by the set poll's reads) and takes one save at a time. A refusal for being out of date
+    keeps the draft on screen; "Load the saved copy" reads again and reopens the editor on what is stored
+    (`ui-smoke evalsrefused` holds it in a browser). The screen shows a list read only if no read started after it has
     been shown."""
     src = SCREEN.read_text()
     rubric = src[src.index("async function saveRubric()"):src.index("async function removeRubric()")]
@@ -194,13 +195,13 @@ def test_the_screen_names_the_copy_it_read_and_takes_one_save_at_a_time():
         assert "ifMatch(read.current)" in save
         assert re.search(r"if \(saving\.current\) return;\s*saving\.current = true;", save)
         assert re.search(r"finally \{[^}]*saving\.current = false", save)
-        assert re.search(r"isStaleSave\(res\.status, detail\)\) \{\s*await onStale\(\);\s*return;", save)
+        assert re.search(r"isStaleSave\(res\.status, detail\)\) \{\s*setRefused\(true\);\s*return;", save)
         assert re.search(r"read\.current = saved\??\.etag;", save)
     # Set only where an editor opens, by its own save and by Cancel with the draft: no list read ever moves it.
     assert len(re.findall(r"read\.current = ", src)) == 4
     assert len(re.findall(r"read\.current = (rubric|suite)\?\.etag;\s*setDraft\(fresh\(\)\);", src)) == 2
     assert len(re.findall(r"const read = useRef\((rubric|suite)\?\.etag\);", src)) == 2
-    # A refusal reopens the open editor on what is stored.
+    # "Load the saved copy" reopens the open editor on what is stored.
     assert re.search(r"key=\{openRubric \? `\$\{openRubric\.id\}:\$\{openRubric\.version\}:\$\{reseed\}`", src)
     assert re.search(r"key=\{openSuite \? `\$\{openSuite\.id\}:\$\{reseed\}`", src)
     # Every list read goes through the newest-read check.

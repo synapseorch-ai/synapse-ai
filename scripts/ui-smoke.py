@@ -9886,6 +9886,91 @@ async def check_evalsstarting(browser) -> str:
 
 
 @check
+async def check_evalsrefused(browser) -> str:
+    """A save refused as made from an older copy keeps the person's draft on screen (F1845).
+
+    A rubric or golden set saved elsewhere (another tab, Synapse AI) while its editor is open makes this editor's save a
+    refusal: nothing is written. The editor used to reopen at once on what was stored, so the draft went with it, and a
+    set's suggested cases (a paid model call) too. Now the draft and the suggestions stay, the refusal says so with one
+    button, "Load the saved copy", and Save waits for it; the button opens the editor on what is stored. The
+    suggestion call is stubbed: no model is called.
+    """
+    stamp = int(time.time())
+    oid = f"orch_uismoke_evr_{stamp}"
+    api("/api/orchestrations", "POST", print_orchestration(oid, f"ui-smoke refused {stamp}"))
+    rubric = api("/api/rubrics", "POST", {"name": f"Smoke refused rubric {stamp}", "criteria": [{"name": "Clear"}]})
+    suite = api("/api/evals/suites", "POST", {"name": f"Smoke refused set {stamp}", "orchestration_id": oid,
+                                              "cases": [{"name": "one", "input": "Where is order 1042?", "notes": ""}]})
+    ctx = await browser.new_context(viewport={"width": WIDE[0], "height": WIDE[1]})
+    page = await ctx.new_page()
+
+    async def stub_suggest(route):
+        await route.fulfill(status=200, content_type="application/json", body=json.dumps({"cases": [
+            {"name": "Suggested", "input": "Can I change the address on order 1042?", "notes": ""}]}))
+    await page.route("**/api/evals/suites/*/generate", stub_suggest)
+    bad: list[str] = []
+    try:
+        await page.goto(f"{APP}/evals", wait_until="domcontentloaded")
+        await page.get_by_text(f"Smoke refused set {stamp}", exact=True).wait_for(timeout=30_000)
+        await asyncio.sleep(SETTLE)
+        detail = page.locator('section[aria-label="Detail"]')
+        for kind, label, save in (("rubric", f"Smoke refused rubric {stamp}", "Save rubric"),
+                                  ("set", f"Smoke refused set {stamp}", "Save set")):
+            await page.get_by_role("button", name=re.compile(f"^{re.escape(label)}")).click()
+            await asyncio.sleep(0.8)
+            name = detail.get_by_label("Name", exact=True)
+            draft = f"My draft {kind} {stamp}"
+            await name.fill(draft)
+            if kind == "set":
+                await detail.get_by_role("button", name="Suggest cases").click()
+                await detail.get_by_text("Can I change the address on order 1042?").wait_for(timeout=10_000)
+            # Saved elsewhere meanwhile: this editor's copy is now out of date.
+            if kind == "rubric":
+                api(f"/api/rubrics/{rubric['id']}", "PUT", {"name": label, "description": "Saved in another tab",
+                                                             "criteria": [{"name": "Clear"}]})
+            else:
+                api(f"/api/evals/suites/{suite['id']}", "PUT", {"name": label, "orchestration_id": oid, "cases": [
+                    {"name": "one", "input": "Where is order 1042?", "notes": "Saved in another tab"}]})
+            await detail.get_by_role("button", name=save).click()
+            load = detail.get_by_role("button", name="Load the saved copy")
+            try:
+                await load.wait_for(timeout=10_000)
+            except Exception:
+                bad.append(f"a refused {kind} save offers no 'Load the saved copy'")
+            await asyncio.sleep(0.5)
+            if await name.input_value() != draft:
+                bad.append(f"a refused {kind} save dropped the draft (the name reads {await name.input_value()!r})")
+            if kind == "set" and not await detail.get_by_text("Can I change the address on order 1042?").count():
+                bad.append("a refused set save dropped the suggested cases")
+            if not await detail.get_by_role("button", name=save).is_disabled():
+                bad.append(f"Save stays open on a refused {kind} save, to be refused again")
+            if await load.count():
+                await load.click()
+                await asyncio.sleep(1.5)
+                if await name.input_value() != label:
+                    bad.append(f"'Load the saved copy' left the {kind} name at {await name.input_value()!r}")
+                if await detail.get_by_role("button", name="Load the saved copy").count():
+                    bad.append(f"the {kind}'s refusal stays after the saved copy is loaded")
+                about = detail.get_by_label("What the judge should keep in mind", exact=True)
+                if kind == "rubric" and await about.count():
+                    said = await about.input_value()
+                    if said != "Saved in another tab":
+                        bad.append(f"the loaded rubric is not the saved copy (its description reads {said!r})")
+    finally:
+        await ctx.close()
+        for path in (f"/api/evals/suites/{suite.get('id')}", f"/api/rubrics/{rubric.get('id')}"):
+            try:
+                api(path, "DELETE")
+            except Exception:
+                pass
+        drop_fixture(oid)
+    if bad:
+        raise AssertionError("; ".join(bad))
+    return ("a refused rubric or set save keeps the draft and the suggestions, says so with 'Load the saved copy', "
+            "holds Save, and the button opens the saved copy")
+
+
+@check
 async def check_plurals(browser) -> str:
     """Counts agree with their nouns and stamps are in the reader's time (F205).
 
