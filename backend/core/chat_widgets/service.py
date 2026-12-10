@@ -10,6 +10,8 @@ these stay self-hosted's.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from typing import Any
 
@@ -24,11 +26,40 @@ FIELDS = ("name", "agent_id", "allowed_origins", "enabled", "greeting", "accent"
 
 
 class WidgetRefused(Exception):
-    """Why the widget was not saved, in the screen's words, with the status its route answers."""
+    """Why the widget was not saved, in the screen's words, with the status its route answers. A save from an older
+    copy (`replace` told what it read) says so with the version that is stored: `{"message", "version"}`."""
 
-    def __init__(self, detail: str, status: int = 400):
-        super().__init__(detail)
+    def __init__(self, detail: str | dict, status: int = 400):
+        super().__init__(detail["message"] if isinstance(detail, dict) else detail)
         self.detail, self.status = detail, status
+
+
+def _plain(value: Any) -> Any:
+    """`value` as a store gives it back: a whole-number float is an int (Postgres keeps a JSON number as numeric and
+    reads 1e16 back as 10000000000000000), so a version made on the way in is the version read later."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
+    return value
+
+
+def version(widget: dict) -> str:
+    """The widget's version: what the screen's save writes (`FIELDS`), as stored, as a short hash (F1842).
+
+    Not the logo or the key: they have doors of their own that the save never writes, so changing them leaves the
+    version as it was and a save made after them on the same screen is not refused. Nor `updated_at`: a save that
+    changed nothing is the same widget, and a stamp to the second can't tell two saves in one second apart.
+    """
+    saved = {field: _plain(widget.get(field)) for field in FIELDS}
+    raw = json.dumps(saved, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+def stale_words() -> str:
+    return "This widget was changed since you read it, so nothing was saved. Read it again, then make your change."
 
 
 def body(payload: dict) -> dict:
@@ -290,12 +321,25 @@ async def create(payload: dict) -> dict:
     return await _store.save_widget(fields)
 
 
-async def replace(widget_id: str, payload: dict) -> dict:
-    """The screen's save: the whole form, over the widget that is there."""
+async def replace(widget_id: str, payload: dict, *, seen: str | None = None) -> dict:
+    """The screen's save: the whole form, over the widget that is there.
+
+    `seen`: the version the screen read (F1842). A save from a copy that is out of date (a second tab, a page the
+    browser brought back) would put back every field changed since, a widget switched off since among them, so it is
+    refused (409 `{"message", "version"}`) and nothing is written; checked in the same step as the write, so two
+    saves from one copy can't both pass. None (Synapse AI's cards, MCP, a script): written as before."""
     await get(widget_id)
     fields = body(payload)
     await refuse_an_unpublishable_agent(fields["agent_id"])
-    return await _store.save_widget({**fields, "id": widget_id})
+
+    def still_what_was_read(stored: dict | None) -> None:
+        if stored is None:
+            raise WidgetRefused("No such widget.", 404)
+        current = version(stored)
+        if current != seen:
+            raise WidgetRefused({"message": stale_words(), "version": current}, 409)
+
+    return await _store.save_widget({**fields, "id": widget_id}, check=None if seen is None else still_what_was_read)
 
 
 async def update(widget_id: str, changes: dict) -> dict:

@@ -560,9 +560,14 @@ async def _done(call):
         raise HTTPException(status_code=exc.status, detail=exc.detail) from None
 
 
+def _versioned(widget: dict) -> dict:
+    """A widget as the owner's screen reads it: with the `version` its save names back (F1842)."""
+    return {**widget, "version": _service.version(widget)}
+
+
 @router.get("/api/widgets")
 async def list_widgets():
-    return await _service.list_widgets()
+    return [_versioned(w) for w in await _service.list_widgets()]
 
 
 @router.get("/api/widgets/visitor-tools")
@@ -573,12 +578,16 @@ async def visitor_tool_choices(agent_id: str):
 
 @router.post("/api/widgets")
 async def create_widget(body: WidgetBody):
-    return await _done(_service.create(body.model_dump()))
+    return _versioned(await _done(_service.create(body.model_dump())))
 
 
 @router.put("/api/widgets/{widget_id}")
-async def update_widget(widget_id: str, body: WidgetBody):
-    return await _done(_service.replace(widget_id, body.model_dump()))
+async def update_widget(widget_id: str, body: WidgetBody, request: Request = None):  # type: ignore[assignment]
+    """The screen's save. It sends `If-Match: "<version>"` for the copy it read (F1842): one older than what is stored
+    is 409 `{"message", "version"}` and nothing is written. A caller that sends none is written as before."""
+    from core.routes.save_check import if_match
+
+    return _versioned(await _done(_service.replace(widget_id, body.model_dump(), seen=if_match(request))))
 
 
 @router.delete("/api/widgets/{widget_id}")
@@ -589,8 +598,8 @@ async def remove_widget(widget_id: str):
 
 @router.post("/api/widgets/{widget_id}/rotate-key")
 async def rotate_key(widget_id: str):
-    """Issue a new public key (`service.rotate_key`)."""
-    return await _done(_service.rotate_key(widget_id))
+    """Issue a new public key (`service.rotate_key`); the version is as it was (the save never writes the key)."""
+    return _versioned(await _done(_service.rotate_key(widget_id)))
 
 
 @router.post("/api/widgets/{widget_id}/logo")
