@@ -60,8 +60,9 @@ DEFAULT_BASELINE_RUNS = 10
 _lock = LoopLock()
 
 
-async def _write_one(name: str, key: str, edit: Callable[[dict], dict], fresh: dict) -> dict:
-    """`edit(stored)` written over the row under `key`, read and written in one step; `fresh` when there is none.
+async def _write_one(name: str, key: str, edit: Callable[[dict], dict], fresh: dict | None) -> dict | None:
+    """`edit(stored)` written over the row under `key`, read and written in one step; `fresh` when there is none, or
+    None (nothing written) when `fresh` is None: an edit of a row deleted since it was read is not brought back.
 
     One row, never the list (F1844): a write of the whole list put every row back as this writer had read it, and
     deleted every row its read did not have, so a rubric, set or count made, changed or deleted by anyone else in the
@@ -74,6 +75,8 @@ async def _write_one(name: str, key: str, edit: Callable[[dict], dict], fresh: d
             written = await collections.update_item(name, key, edit)
             if written is not None:
                 return written
+            if fresh is None:
+                return None
             if await collections.add_item(name, key, fresh):
                 return fresh
             # Made by another process between the two steps: this write is an edit of it after all.
@@ -203,11 +206,13 @@ async def get_rubric(rubric_id: str) -> Optional[dict]:
     return next((r for r in await load_rubrics() if r.get("id") == rubric_id), None)
 
 
-async def save_rubric(rubric: dict) -> dict:
+async def save_rubric(rubric: dict, *, create: bool = True) -> dict | None:
     """Create or update, minting a new version when the scoring surface moved.
 
     Only this rubric's row is written, and its version is decided from the rubric as stored at the write (F1844): two
-    scoring changes that overlap each mint their own.
+    scoring changes that overlap each mint their own. `create=False` is an edit and nothing else: None when the
+    rubric is gone (deleted since it was read). Made again, it would be version 1 under its old id with other
+    criteria, and the scores already stamped with that id and version would stand for two different questions.
     """
     rubric = clean_rubric(rubric)
     now = _now()
@@ -226,7 +231,7 @@ async def save_rubric(rubric: dict) -> dict:
         edit["version"] = previous + 1 if scoring_surface(edit) != scoring_surface(existing) else previous
         return edit
 
-    fresh = {**rubric, "id": rubric_id, "version": 1, "created_at": now, "updated_at": now}
+    fresh = {**rubric, "id": rubric_id, "version": 1, "created_at": now, "updated_at": now} if create else None
     return await _write_one(RUBRICS, rubric_id, edited, fresh)
 
 
@@ -302,8 +307,9 @@ async def get_suite(suite_id: str) -> Optional[dict]:
     return next((s for s in await load_suites() if s.get("id") == suite_id), None)
 
 
-async def save_suite(suite: dict) -> dict:
-    """Create or update one golden set: only its row (F1844)."""
+async def save_suite(suite: dict, *, create: bool = True) -> dict | None:
+    """Create or update one golden set: only its row (F1844). `create=False` is an edit and nothing else: None when
+    the set is gone (deleted since it was read), never brought back."""
     suite = clean_suite(suite)
     now = _now()
     suite_id = str(suite.get("id") or _new_id("set"))
@@ -311,7 +317,7 @@ async def save_suite(suite: dict) -> dict:
     def edited(existing: dict) -> dict:
         return {**suite, "id": suite_id, "created_at": existing.get("created_at", now), "updated_at": now}
 
-    fresh = {**suite, "id": suite_id, "created_at": now, "updated_at": now}
+    fresh = {**suite, "id": suite_id, "created_at": now, "updated_at": now} if create else None
     return await _write_one(SUITES, suite_id, edited, fresh)
 
 
@@ -328,9 +334,10 @@ async def next_run_number(orch_id: str) -> int:
     """This finished run's number among its workflow's, for a judge sample (D340 F): 1, 2, 3… A count per workflow,
     kept in the store, read and written once: never a listing of its runs, which an hourly workflow has thousands of.
     Each workflow's count is its own row, counted up where it is stored (F1844): two runs finishing at once are 2 and
-    3, never both 2."""
+    3, never both 2, in one process (and across processes on Postgres, whose row lock holds the step)."""
     def counted(existing: dict) -> dict:
         return {**existing, "id": orch_id, "count": int(existing.get("count") or 0) + 1}
 
     row = await _write_one(JUDGE_COUNTS, orch_id, counted, {"id": orch_id, "count": 1})
+    assert row is not None  # a count is always made when it is missing
     return int(row["count"])

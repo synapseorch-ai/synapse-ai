@@ -280,3 +280,35 @@ async def test_a_write_of_one_reaches_no_other_row():
             setattr(collections, name, fn)
     assert touched and all(name != "save" for name, _, _ in touched), f"a whole-list write: {touched}"
     assert {key for _, _, key in touched} == {one["id"], two["id"]}, touched
+
+
+@pytest.mark.parametrize("kind", ["rubric", "golden-set"])
+async def test_an_edit_of_one_deleted_meanwhile_is_refused_not_made_again(monkeypatch, kind):
+    """A save of an edit checks the rubric is there, then writes. Deleted in between (another tab, Synapse AI), it came
+    back at version 1 under its old id with the edit's criteria, so scores already stamped with that id and version
+    stood for two different questions. It is refused (404, the words a missing one has always had) and stays gone."""
+    from core.evals import service
+
+    if kind == "rubric":
+        made = await evals_store.save_rubric(_rubric())
+        check, delete, save, listed = "get_rubric", evals_store.delete_rubric, service.save_rubric, evals_store.load_rubrics
+        edit = {**_rubric(), "criteria": [{"name": "Accurate"}]}
+    else:
+        made = await evals_store.save_suite(_suite())
+        check, delete, save, listed = "get_suite", evals_store.delete_suite, service.save_suite, evals_store.load_suites
+        edit = {**_suite(), "cases": [{"input": "Where is order 2002?"}]}
+    real = getattr(evals_store, check)
+
+    async def there_then_deleted(item_id: str):
+        found = await real(item_id)
+        if found is not None:
+            assert await delete(item_id)
+        return found
+
+    monkeypatch.setattr(evals_store, check, there_then_deleted)
+    with pytest.raises(service.EvalsRefused) as refused:
+        await save(edit, made["id"])
+    monkeypatch.undo()
+
+    assert refused.value.status == 404
+    assert made["id"] not in {item["id"] for item in await listed()}, "the deleted one was made again by the edit"

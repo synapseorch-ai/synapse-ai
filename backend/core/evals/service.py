@@ -62,7 +62,11 @@ async def save_rubric(payload: dict, rubric_id: str | None = None) -> dict:
     if rubric_id:
         await get_rubric(rubric_id)
         body["id"] = rubric_id
-    return await evals_store.save_rubric(body)
+    saved = await evals_store.save_rubric(body, create=not rubric_id)
+    if saved is None:
+        # Deleted between the check above and the write: an edit never makes it again (F1844).
+        raise EvalsRefused("Rubric not found", 404)
+    return saved
 
 
 async def delete_rubric(rubric_id: str) -> None:
@@ -129,7 +133,11 @@ async def save_suite(payload: dict, suite_id: str | None = None, *, whole: bool 
     if suite_id:
         await get_suite(suite_id)
         body["id"] = suite_id
-    return await evals_store.save_suite(body)
+    saved = await evals_store.save_suite(body, create=not suite_id)
+    if saved is None:
+        # Deleted between the check above and the write: an edit never makes it again (F1844).
+        raise EvalsRefused("Set not found", 404)
+    return saved
 
 
 async def delete_suite(suite_id: str) -> None:
