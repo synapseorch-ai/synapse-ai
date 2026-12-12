@@ -4488,6 +4488,83 @@ async def check_runcard(browser) -> str:
     return "the card opens on the question by itself; empty words are not sent; Enter and a lone Yes / No answer it"
 
 
+#: A draft as a model writes one, marks and all: what the card must show character for character (F1828).
+AS_WRITTEN_DRAFT = "**Subject: Harbor & Pine weekly**\n\nWe welcomed **1 new office**.\n\nWarmly,\nThe Harbor & Pine team"
+
+
+async def _asked_as_written(card) -> list[str]:
+    """What is wrong with how `card` shows `AS_WRITTEN_DRAFT` inside its question: the value as one span of its own
+    text, its marks and lines kept, beside the author's own bold word."""
+    problems = []
+    values = card.locator("[data-as-written]")
+    if await values.count() != 1:
+        problems.append(f"{await values.count()} values drawn as written, not 1")
+    elif (await values.first.inner_text()) != AS_WRITTEN_DRAFT:
+        problems.append(f"the value reads {(await values.first.inner_text())!r}")
+    bold = [t.strip() for t in await card.locator("strong").all_inner_texts()]
+    if bold != ["Review"]:
+        problems.append(f"the bold words are {bold}, not the author's 'Review' alone")
+    return problems
+
+
+@check
+async def check_asked_as_written(browser) -> str:
+    """A value the run filled into a person's question is shown as written; the author's words keep their Markdown
+    (F1828).
+
+    A draft with `**` marks was drawn bold on the card while the send sent the marks: what was approved was not what
+    went out. The question here is "**Review** it:" and a drafted value with marks of its own. In the editor's setup
+    card (the live event's parts) and on the run page at desk and phone width (the run's read), the draft is one span
+    of its own text, its marks and line breaks kept, and only the author's word is bold. Model-free.
+    """
+    oid = f"orch_uismoke_aswritten_{int(time.time())}"
+    flow = ask_orchestration(oid, [{"name": "approved", "type": "boolean", "label": "Send it?"}])
+    flow["steps"][0].update({"name": "Draft", "print_content": AS_WRITTEN_DRAFT, "output_key": "draft"})
+    flow["steps"][1]["human_prompt"] = "**Review** it:\n\n{{state.draft}}"
+    api("/api/orchestrations", "POST", flow)
+    problems: list[str] = []
+    run_id = None
+    try:
+        ctx = await browser.new_context(viewport={"width": WIDE[0], "height": WIDE[1]})
+        page = await ctx.new_page()
+        try:
+            await page.goto(f"{APP}/workflows?id={oid}", wait_until="domcontentloaded")
+            await page.locator(".react-flow__node").first.wait_for(timeout=30_000)
+            await asyncio.sleep(SETTLE)
+            await page.get_by_role("button", name="Run now", exact=True).click()
+            card = page.locator(CARD_QUESTION)
+            await card.wait_for(timeout=30_000)
+            problems += [f"editor: {p}" for p in await _asked_as_written(card)]
+            await card.get_by_role("button", name="Decline", exact=True).click()
+            await page.get_by_text("Done — status: completed").first.wait_for(timeout=30_000)
+        finally:
+            await ctx.close()
+        run_id = run_to_end(oid)
+        for where, (width, height) in (("run page", WIDE), ("run page on a phone", PHONE)):
+            ctx = await browser.new_context(viewport={"width": width, "height": height})
+            page = await ctx.new_page()
+            try:
+                await page.goto(f"{APP}/runs/{run_id}", wait_until="domcontentloaded")
+                card = page.locator("section[aria-label='Waiting for a person']").first
+                await card.wait_for(timeout=30_000)
+                problems += [f"{where}: {p}" for p in await _asked_as_written(card)]
+            finally:
+                await ctx.close()
+    except Exception as e:
+        problems.append(f"{type(e).__name__}: {str(e).splitlines()[0][:160]}")
+    finally:
+        if run_id:
+            try:
+                api(f"/api/orchestrations/runs/{run_id}/cancel", "POST")
+            except Exception:
+                pass
+        drop_fixture(oid)
+    if problems:
+        raise AssertionError("; ".join(problems))
+    return ("a drafted value shows as written, its marks and lines kept, beside the author's bold word: in the "
+            "editor's card, on the run page and on a phone")
+
+
 def branch_orchestration(oid: str) -> dict:
     """A Print, an If/Else that always takes its true road, a Print on each road: one is never reached (M3a-2)."""
     s = lambda k: f"{oid}_{k}"  # noqa: E731
@@ -9806,6 +9883,160 @@ async def check_evalsstarting(browser) -> str:
         raise AssertionError("; ".join(bad))
     return ("A started set reads Starting… until its run is seen, then shows Stop; a set that ended between reads "
             "lists its run; one never seen says it didn't start")
+
+
+@check
+async def check_evalsrefused(browser) -> str:
+    """A save refused as made from an older copy keeps the person's draft on screen (F1845).
+
+    A rubric or golden set saved elsewhere (another tab, Synapse AI) while its editor is open makes this editor's save a
+    refusal: nothing is written. The editor used to reopen at once on what was stored, so the draft went with it, and a
+    set's suggested cases (a paid model call) too. Now the draft and the suggestions stay, the refusal says so with one
+    button, "Load the saved copy", and Save waits for it; the button opens the editor on what is stored. The
+    suggestion call is stubbed: no model is called.
+    """
+    stamp = int(time.time())
+    oid = f"orch_uismoke_evr_{stamp}"
+    api("/api/orchestrations", "POST", print_orchestration(oid, f"ui-smoke refused {stamp}"))
+    rubric = api("/api/rubrics", "POST", {"name": f"Smoke refused rubric {stamp}", "criteria": [{"name": "Clear"}]})
+    suite = api("/api/evals/suites", "POST", {"name": f"Smoke refused set {stamp}", "orchestration_id": oid,
+                                              "cases": [{"name": "one", "input": "Where is order 1042?", "notes": ""}]})
+    ctx = await browser.new_context(viewport={"width": WIDE[0], "height": WIDE[1]})
+    page = await ctx.new_page()
+
+    async def stub_suggest(route):
+        await route.fulfill(status=200, content_type="application/json", body=json.dumps({"cases": [
+            {"name": "Suggested", "input": "Can I change the address on order 1042?", "notes": ""}]}))
+    await page.route("**/api/evals/suites/*/generate", stub_suggest)
+    bad: list[str] = []
+    try:
+        await page.goto(f"{APP}/evals", wait_until="domcontentloaded")
+        await page.get_by_text(f"Smoke refused set {stamp}", exact=True).wait_for(timeout=30_000)
+        await asyncio.sleep(SETTLE)
+        detail = page.locator('section[aria-label="Detail"]')
+        for kind, label, save in (("rubric", f"Smoke refused rubric {stamp}", "Save rubric"),
+                                  ("set", f"Smoke refused set {stamp}", "Save set")):
+            await page.get_by_role("button", name=re.compile(f"^{re.escape(label)}")).click()
+            await asyncio.sleep(0.8)
+            name = detail.get_by_label("Name", exact=True)
+            draft = f"My draft {kind} {stamp}"
+            await name.fill(draft)
+            if kind == "set":
+                await detail.get_by_role("button", name="Suggest cases").click()
+                await detail.get_by_text("Can I change the address on order 1042?").wait_for(timeout=10_000)
+            # Saved elsewhere meanwhile: this editor's copy is now out of date.
+            if kind == "rubric":
+                api(f"/api/rubrics/{rubric['id']}", "PUT", {"name": label, "description": "Saved in another tab",
+                                                             "criteria": [{"name": "Clear"}]})
+            else:
+                api(f"/api/evals/suites/{suite['id']}", "PUT", {"name": label, "orchestration_id": oid, "cases": [
+                    {"name": "one", "input": "Where is order 1042?", "notes": "Saved in another tab"}]})
+            await detail.get_by_role("button", name=save).click()
+            load = detail.get_by_role("button", name="Load the saved copy")
+            try:
+                await load.wait_for(timeout=10_000)
+            except Exception:
+                bad.append(f"a refused {kind} save offers no 'Load the saved copy'")
+            await asyncio.sleep(0.5)
+            if await name.input_value() != draft:
+                bad.append(f"a refused {kind} save dropped the draft (the name reads {await name.input_value()!r})")
+            if kind == "set" and not await detail.get_by_text("Can I change the address on order 1042?").count():
+                bad.append("a refused set save dropped the suggested cases")
+            if not await detail.get_by_role("button", name=save).is_disabled():
+                bad.append(f"Save stays open on a refused {kind} save, to be refused again")
+            if await load.count():
+                await load.click()
+                await asyncio.sleep(1.5)
+                if await name.input_value() != label:
+                    bad.append(f"'Load the saved copy' left the {kind} name at {await name.input_value()!r}")
+                if await detail.get_by_role("button", name="Load the saved copy").count():
+                    bad.append(f"the {kind}'s refusal stays after the saved copy is loaded")
+                about = detail.get_by_label("What the judge should keep in mind", exact=True)
+                if kind == "rubric" and await about.count():
+                    said = await about.input_value()
+                    if said != "Saved in another tab":
+                        bad.append(f"the loaded rubric is not the saved copy (its description reads {said!r})")
+    finally:
+        await ctx.close()
+        for path in (f"/api/evals/suites/{suite.get('id')}", f"/api/rubrics/{rubric.get('id')}"):
+            try:
+                api(path, "DELETE")
+            except Exception:
+                pass
+        drop_fixture(oid)
+    if bad:
+        raise AssertionError("; ".join(bad))
+    return ("a refused rubric or set save keeps the draft and the suggestions, says so with 'Load the saved copy', "
+            "holds Save, and the button opens the saved copy")
+
+
+@check
+async def check_evalscancelwaits(browser) -> str:
+    """Cancel waits while a save is out (F1845).
+
+    Save then Cancel before the save answered left the editor showing the copy from before the save while it named
+    the copy the save made, so its next save quietly put back what had just been saved. Each editor's Cancel is held
+    while its save is out, and the next save keeps what the first one wrote. The save is held two seconds by the test.
+    """
+    stamp = int(time.time())
+    oid = f"orch_uismoke_evc_{stamp}"
+    api("/api/orchestrations", "POST", print_orchestration(oid, f"ui-smoke cancel {stamp}"))
+    rubric = api("/api/rubrics", "POST", {"name": f"Smoke cancel rubric {stamp}", "criteria": [{"name": "Clear"}]})
+    suite = api("/api/evals/suites", "POST", {"name": f"Smoke cancel set {stamp}", "orchestration_id": oid,
+                                              "cases": [{"name": "one", "input": "Where is order 1042?", "notes": ""}]})
+    ctx = await browser.new_context(viewport={"width": WIDE[0], "height": WIDE[1]})
+    page = await ctx.new_page()
+
+    async def held(route):
+        if route.request.method == "PUT":
+            await asyncio.sleep(2.0)
+        await route.continue_()
+    await page.route(f"**/api/rubrics/{rubric['id']}", held)
+    await page.route(f"**/api/evals/suites/{suite['id']}", held)
+    bad: list[str] = []
+    try:
+        await page.goto(f"{APP}/evals", wait_until="domcontentloaded")
+        await page.get_by_text(f"Smoke cancel set {stamp}", exact=True).wait_for(timeout=30_000)
+        await asyncio.sleep(SETTLE)
+        detail = page.locator('section[aria-label="Detail"]')
+        for kind, label, save, stored in (
+                ("rubric", f"Smoke cancel rubric {stamp}", "Save rubric",
+                 lambda: next(r for r in api("/api/rubrics") if r["id"] == rubric["id"])),
+                ("set", f"Smoke cancel set {stamp}", "Save set",
+                 lambda: next(s for s in api("/api/evals/suites") if s["id"] == suite["id"]))):
+            await page.get_by_role("button", name=re.compile(f"^{re.escape(label)}")).click()
+            await asyncio.sleep(0.8)
+            renamed = f"Renamed {kind} {stamp}"
+            await detail.get_by_label("Name", exact=True).fill(renamed)
+            await detail.get_by_role("button", name=save).click()
+            await asyncio.sleep(0.4)
+            cancel = detail.get_by_role("button", name="Cancel", exact=True)
+            if not await cancel.is_disabled():
+                bad.append(f"the {kind}'s Cancel is open while its save is out")
+                await cancel.click()
+            await detail.get_by_role("button", name=save).wait_for(timeout=10_000)
+            for _ in range(20):
+                if not await detail.get_by_role("button", name=save).is_disabled():
+                    break
+                await asyncio.sleep(0.25)
+            await asyncio.sleep(0.8)
+            # The person saves again: what the first save wrote must stay.
+            await detail.get_by_role("button", name=save).click()
+            await asyncio.sleep(3.0)
+            if stored()["name"] != renamed:
+                bad.append(f"the {kind}'s next save put back what its save before wrote (stored name "
+                           f"{stored()['name']!r})")
+    finally:
+        await ctx.close()
+        for path in (f"/api/evals/suites/{suite.get('id')}", f"/api/rubrics/{rubric.get('id')}"):
+            try:
+                api(path, "DELETE")
+            except Exception:
+                pass
+        drop_fixture(oid)
+    if bad:
+        raise AssertionError("; ".join(bad))
+    return "each editor's Cancel waits while its save is out, and the next save keeps what the first wrote"
 
 
 @check

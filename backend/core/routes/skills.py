@@ -81,10 +81,10 @@ async def install_skill(payload: SkillInstallIn):
 async def create_skill(payload: SkillIn):
     document = _validated(payload)
     library = await skills_mod.load_library()
-    if any((item.get("name") or item.get("id")) == document["name"] for item in library):
+    exists = any((item.get("name") or item.get("id")) == document["name"] for item in library)
+    # Only this skill's row, and only if none was made by that name meanwhile (F1847).
+    if exists or not await skills_mod.put_library_skill(document, only_new=True):
         raise HTTPException(status_code=409, detail=f"Skill '{document['name']}' already exists")
-    library.append(document)
-    await skills_mod.save_library(library)
     return document
 
 
@@ -96,12 +96,9 @@ async def update_skill(name: str, payload: SkillIn):
         # A rename is a delete + create the UI performs explicitly; a PUT that
         # silently changes the key would orphan every agent selecting it.
         raise HTTPException(status_code=400, detail="Skill names cannot be changed in place")
-    library = await skills_mod.load_library()
-    for i, item in enumerate(library):
-        if (item.get("name") or item.get("id")) == name:
-            library[i] = document
-            await skills_mod.save_library(library)
-            return document
+    # Only this skill's row, and never one deleted meanwhile brought back (F1847).
+    if await skills_mod.put_library_skill(document, only_existing=True):
+        return document
     raise HTTPException(status_code=404, detail="Skill not found in the library (disk skills are read-only)")
 
 

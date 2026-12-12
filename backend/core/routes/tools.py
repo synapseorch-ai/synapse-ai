@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
+from core.loop_lock import LoopLock
 from core.models import AddMCPServerRequest
 from core.openapi_import import parse_openapi_spec
 import core.mcp_oauth_state as oauth_state
@@ -301,16 +302,16 @@ async def _load_groups() -> list[dict]:
     return [g for g in await collections.load(TOOL_GROUPS) if isinstance(g, dict) and g.get("id")]
 
 
-async def _save_groups(groups: list[dict]) -> None:
-    # `collections.save` replaces the whole collection with the list it is
-    # given, so every write here goes through the full list.
-    from core.store import collections
-    await collections.save(TOOL_GROUPS, groups)
+#: One group write at a time among this process's coroutines (F1847). Each write is of one group's row: a write of
+#: the whole list put back every group as the writer had read it, so a group made or deleted meanwhile was undone.
+_groups_lock = LoopLock()
 
 
 async def _upsert_group(group: dict) -> dict:
-    groups = [g for g in await _load_groups() if g["id"] != group["id"]]
-    await _save_groups([*groups, group])
+    from core.store import collections
+
+    async with _groups_lock():
+        await collections.put_item(TOOL_GROUPS, group["id"], group)
     return group
 
 
@@ -330,19 +331,27 @@ async def create_tool_group(body: ToolGroupBody):
 
 @router.put("/api/tools/groups/{group_id}")
 async def update_tool_group(group_id: str, body: ToolGroupBody):
-    existing = next((g for g in await _load_groups() if g["id"] == group_id), None)
-    if existing is None:
+    from core.store import collections
+
+    def renamed(existing: dict) -> dict:
+        return {**existing, "name": body.name.strip() or existing["name"], "description": body.description.strip()}
+
+    # The group as stored, in the write's own step: one deleted meanwhile is not brought back (F1847).
+    async with _groups_lock():
+        written = await collections.update_item(TOOL_GROUPS, group_id, renamed)
+    if written is None:
         raise HTTPException(status_code=404, detail="No such group.")
-    return await _upsert_group(
-        {**existing, "name": body.name.strip() or existing["name"], "description": body.description.strip()}
-    )
+    return written
 
 
 @router.delete("/api/tools/groups/{group_id}")
 async def delete_tool_group(group_id: str):
     """Delete the group; its tools stay, ungrouped."""
+    from core.store import collections
     from core.store.resources import load_tools, save_tools
-    await _save_groups([g for g in await _load_groups() if g["id"] != group_id])
+
+    async with _groups_lock():
+        await collections.delete_item(TOOL_GROUPS, group_id)
     orphaned = [{**t, "group": None} for t in await load_tools() if t.get("group") == group_id]
     if orphaned:
         await save_tools(orphaned)

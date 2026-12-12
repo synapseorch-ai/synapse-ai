@@ -42,6 +42,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 
 from core.config import MCP_SESSION_READ_TIMEOUT, load_settings
+from core.loop_lock import LoopLock
 import core.mcp_oauth_state as oauth_state
 
 from core.log import get_logger
@@ -156,6 +157,9 @@ OAUTH_CALLBACK_URL = f"http://localhost:{_BACKEND_PORT}/api/mcp/oauth/callback"
 #: core/store/models.py: nothing queries these, they are only ever fetched by
 #: the name of the server they belong to.
 _TOKENS_COLLECTION = "mcp_tokens"
+#: One token write at a time among this process's coroutines (F1847): `_merge` reads a server's row and writes it.
+#: Across processes only Postgres's row lock holds that step.
+_tokens_lock = LoopLock()
 
 #: Renew this many seconds before the access token actually dies.
 #:
@@ -229,16 +233,16 @@ class StoreTokenStorage(TokenStorage):
         return {}
 
     async def _merge(self, **fields) -> None:
+        """`fields` over this server's document, read and written in one step, and only its row (F1847).
+
+        A write of every server's document put back the tokens of each other server as this writer had read them, so
+        two servers refreshed at once lost one's new tokens: a rotating refresh token is spent once used, and that
+        server then needed signing in again. And a server removed meanwhile came back with its tokens."""
         from core.store import collections
 
-        items = await collections.load(_TOKENS_COLLECTION)
-        for item in items:
-            if item.get("id") == self._key:
-                item.update(fields)
-                break
-        else:
-            items.append({"id": self._key, **fields})
-        await collections.save(_TOKENS_COLLECTION, items)
+        async with _tokens_lock():
+            await collections.change_item(_TOKENS_COLLECTION, self._key, lambda stored: {**stored, **fields},
+                                          {"id": self._key, **fields})
 
     async def get_tokens(self) -> Optional[OAuthToken]:
         d = (await self._document()).get("tokens")
@@ -307,13 +311,11 @@ class StoreTokenStorage(TokenStorage):
         await self._merge(client=info.model_dump(mode="json"))
 
     async def delete_all(self) -> None:
+        """This server's row, and nothing else (F1847)."""
         from core.store import collections
 
-        items = [
-            i for i in await collections.load(_TOKENS_COLLECTION)
-            if i.get("id") != self._key
-        ]
-        await collections.save(_TOKENS_COLLECTION, items)
+        async with _tokens_lock():
+            await collections.delete_item(_TOKENS_COLLECTION, self._key)
 
 
 def _safe_server_name(server_name: str) -> str:

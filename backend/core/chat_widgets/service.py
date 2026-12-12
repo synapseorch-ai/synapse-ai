@@ -10,6 +10,9 @@ these stay self-hosted's.
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 from typing import Any
 
 from core.chat_widgets import branding as _branding
@@ -23,11 +26,40 @@ FIELDS = ("name", "agent_id", "allowed_origins", "enabled", "greeting", "accent"
 
 
 class WidgetRefused(Exception):
-    """Why the widget was not saved, in the screen's words, with the status its route answers."""
+    """Why the widget was not saved, in the screen's words, with the status its route answers. A save from an older
+    copy (`replace` told what it read) says so with the version that is stored: `{"message", "version"}`."""
 
-    def __init__(self, detail: str, status: int = 400):
-        super().__init__(detail)
+    def __init__(self, detail: str | dict, status: int = 400):
+        super().__init__(detail["message"] if isinstance(detail, dict) else detail)
         self.detail, self.status = detail, status
+
+
+def _plain(value: Any) -> Any:
+    """`value` as a store gives it back: a whole-number float is an int (Postgres keeps a JSON number as numeric and
+    reads 1e16 back as 10000000000000000), so a version made on the way in is the version read later."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
+    return value
+
+
+def version(widget: dict) -> str:
+    """The widget's version: what the screen's save writes (`FIELDS`), as stored, as a short hash (F1842).
+
+    Not the logo or the key: they have doors of their own that the save never writes, so changing them leaves the
+    version as it was and a save made after them on the same screen is not refused. Nor `updated_at`: a save that
+    changed nothing is the same widget, and a stamp to the second can't tell two saves in one second apart.
+    """
+    saved = {field: _plain(widget.get(field)) for field in FIELDS}
+    raw = json.dumps(saved, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+def stale_words() -> str:
+    return "This widget was changed since you read it, so nothing was saved. Read it again, then make your change."
 
 
 def body(payload: dict) -> dict:
@@ -161,6 +193,19 @@ def _named(name: str):
 _KNOWLEDGE_WORDS = frozenset({"knowledge", "knowledge base", "knowledge bases", "its knowledge", "the knowledge base"})
 #: Where a base is opened to visitors, in the screen's words.
 _OPEN_IT = "Knowledge → its settings → Visitors may search it"
+#: A tool's name with something after it: "search_knowledge:Help pages", "read_knowledge(Help pages)" (F1832).
+_WRITTEN_WITH = re.compile(r"(?P<tool>[a-z_]+)\s*[:/(](?P<what>[^()]+)\)?")
+
+
+def _base_written_in(name: str, knowledge_tools: tuple[str, ...]) -> str:
+    """The base a knowledge tool's name carries ("search_knowledge:Help pages" → "Help pages"), else `name` as it is
+    (F1832). A model writes the base into the tool's name though told to name the base alone; both mean the same
+    search. Only Knowledge's own tools are read so: another tool's name with a base beside it stays as written, and is
+    refused by it."""
+    written = _WRITTEN_WITH.fullmatch(name)
+    if written and written["tool"] in knowledge_tools and written["what"].strip():
+        return written["what"].strip()
+    return name
 
 
 async def _agent_knowledge(agent_id: str) -> tuple[str, list]:
@@ -182,10 +227,10 @@ async def reachable_visitor_tools(agent_id: str, names: list[str], choices: list
     """`names`, each with its category, when the agent's visitor turn can reach every one; else the ones it can't, by
     name (TRI1, F1262: a card never lets a visitor hold a tool by a name the agent doesn't have).
 
-    A knowledge base the agent answers from, named by its name (or "knowledge"), is the two tools a visitor's turn
-    searches it with (F1570: "visitors may only search the help pages" made a widget that could read nothing); one not
-    open to visitors is refused with where to open it. A name a visitor never holds (memory, boards) is refused by
-    name, never dropped."""
+    A knowledge base the agent answers from, named by its name or id (or "knowledge"), or written after a knowledge
+    tool's name ("search_knowledge:Help pages", F1832), is the two tools a visitor's turn searches it with (F1570:
+    "visitors may only search the help pages" made a widget that could read nothing); one not open to visitors is
+    refused with where to open it. A name a visitor never holds (memory, boards) is refused by name, never dropped."""
     from core.knowledge.agent_contract import READ_TOOL, SEARCH_TOOL
 
     choices = choices if choices is not None else await visitor_tool_choices(agent_id)
@@ -205,8 +250,9 @@ async def reachable_visitor_tools(agent_id: str, names: list[str], choices: list
             continue
         if bases is None:
             bases = (await _agent_knowledge(agent_id))[1]
-        folded = name.casefold()
-        named = [kb for kb in bases if str(kb.name).strip().casefold() == folded] or \
+        meant = _base_written_in(name, (SEARCH_TOOL, READ_TOOL))
+        folded = meant.casefold()
+        named = [kb for kb in bases if str(kb.name).strip().casefold() == folded or str(kb.id) == meant] or \
             (bases if folded in _KNOWLEDGE_WORDS else [])
         searches = [t for t in (SEARCH_TOOL, READ_TOOL) if t in known]
         if named and not any(kb.visitor_access for kb in named):
@@ -275,12 +321,25 @@ async def create(payload: dict) -> dict:
     return await _store.save_widget(fields)
 
 
-async def replace(widget_id: str, payload: dict) -> dict:
-    """The screen's save: the whole form, over the widget that is there."""
+async def replace(widget_id: str, payload: dict, *, seen: str | None = None) -> dict:
+    """The screen's save: the whole form, over the widget that is there.
+
+    `seen`: the version the screen read (F1842). A save from a copy that is out of date (a second tab, a page the
+    browser brought back) would put back every field changed since, a widget switched off since among them, so it is
+    refused (409 `{"message", "version"}`) and nothing is written; checked in the same step as the write, so two
+    saves from one copy can't both pass. None (Synapse AI's cards, MCP, a script): written as before."""
     await get(widget_id)
     fields = body(payload)
     await refuse_an_unpublishable_agent(fields["agent_id"])
-    return await _store.save_widget({**fields, "id": widget_id})
+
+    def still_what_was_read(stored: dict | None) -> None:
+        if stored is None:
+            raise WidgetRefused("No such widget.", 404)
+        current = version(stored)
+        if current != seen:
+            raise WidgetRefused({"message": stale_words(), "version": current}, 409)
+
+    return await _store.save_widget({**fields, "id": widget_id}, check=None if seen is None else still_what_was_read)
 
 
 async def update(widget_id: str, changes: dict) -> dict:
@@ -289,10 +348,20 @@ async def update(widget_id: str, changes: dict) -> dict:
     unknown = sorted(set(changes) - set(FIELDS))
     if unknown:
         raise WidgetRefused(f"A widget has no {', '.join(unknown)}.", 422)
-    fields = body({**{k: widget.get(k) for k in FIELDS if widget.get(k) is not None}, **changes})
+
+    def changed(stored: dict) -> dict:
+        return body({**{k: stored.get(k) for k in FIELDS if stored.get(k) is not None}, **changes})
+
+    # Checked on the widget as read here, so a change the form refuses, or an agent a widget may not answer as, is
+    # refused before anything is written. The change is merged again in the write's own step (F1842): merged only
+    # here, it would put back a tab's save made between this read and the write.
+    fields = changed(widget)
     if "agent_id" in changes:
         await refuse_an_unpublishable_agent(fields["agent_id"])
-    return await _store.save_widget({**widget, **fields, "id": widget_id})
+    written = await _store.change_widget(widget_id, changed)
+    if written is None:
+        raise WidgetRefused("No such widget.", 404)
+    return written
 
 
 async def delete(widget_id: str) -> None:
@@ -325,7 +394,9 @@ async def set_logo(widget_id: str, raw: bytes) -> str:
 
     from core.images import sniff
 
-    widget = await get(widget_id)
+    # "No such widget" comes before anything about the file, as it always has; the write says it too, for a widget
+    # deleted in the meantime.
+    await get(widget_id)
     if not raw:
         raise WidgetRefused("That file is empty.", 422)
     if len(raw) > _branding.MAX_LOGO_BYTES:
@@ -336,15 +407,15 @@ async def set_logo(widget_id: str, raw: bytes) -> str:
     if mime is None:
         raise WidgetRefused(
             "That is not a PNG, JPEG, GIF or WebP. Renaming a file does not change what is inside it.", 422)
-    widget["logo"] = f"data:{mime};base64,{base64.b64encode(raw).decode()}"
-    await _store.save_widget(widget)
-    return widget["logo"]
+    logo = f"data:{mime};base64,{base64.b64encode(raw).decode()}"
+    if await _store.set_logo(widget_id, logo) is None:
+        raise WidgetRefused("No such widget.", 404)
+    return logo
 
 
 async def remove_logo(widget_id: str) -> None:
-    widget = await get(widget_id)
-    widget["logo"] = ""
-    await _store.save_widget(widget)
+    if await _store.set_logo(widget_id, "") is None:
+        raise WidgetRefused("No such widget.", 404)
 
 
 async def vault_logo(path: str) -> bytes:

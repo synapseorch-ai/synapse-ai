@@ -1604,7 +1604,7 @@ class ToolStepExecutor:
                     resource_events.extend(session.take_events(browser_client.owner_for(None, run_id)))
                 from core.tool_result import mcp_text
 
-                text = mcp_text(result)  # as the agent path reads it: [] is "", a list whole (F1344)
+                text = mcp_text(result)  # as the agent path reads it: a list whole, no content never an error (F1344)
                 if getattr(result, "isError", False):
                     # MCP's own way of saying the call failed; it was never read.
                     raise ToolCallFailed(
@@ -3108,15 +3108,50 @@ def render_state_refs(text: str, state: dict, variables: dict | None = None, sec
 
     `whole` (F1753, a field's starting value): None unless every reference names a value the person can be shown in
     full, so what names nothing, a secret or a file's excerpt is never offered as a value to send.
+
+    `question_parts` gives the same text in its parts, the author's words apart from each value filled in (F1828).
     """
+    if not isinstance(text, str) or "{{" not in text:
+        return text
+    pieces = _filled_in(text, state, variables, secrets, whole=whole)
+    return None if pieces is None else "".join(piece for piece, _ in pieces)
+
+
+def question_parts(text: str, state: dict, variables: dict | None = None,
+                   secrets: Any = ()) -> list[dict] | None:
+    """A person's question in its parts (F1828): `[{"text": <the author's words>}, {"text": <a value>, "filled":
+    True}, …]`, in order, which joined are `render_state_refs`'s text exactly. None when nothing is filled in.
+
+    The app draws the author's words as Markdown and a filled value as written, character for character: a draft a
+    model wrote with `**` marks was drawn bold on the approval card while the send sent the marks, so what the person
+    approved was not what went out. Each value stays a part of its own, even beside another; the words between two
+    values are one part. What stands where a value would (a gap said in words, a secret not shown) is a value too.
+    """
+    if not isinstance(text, str) or "{{" not in text:
+        return None
+    parts: list[dict] = []
+    for piece, filled in _filled_in(text, state, variables, secrets) or []:
+        if not piece:
+            continue
+        if filled:
+            parts.append({"text": piece, "filled": True})
+        elif parts and not parts[-1].get("filled"):
+            parts[-1]["text"] += piece
+        else:
+            parts.append({"text": piece})
+    return parts if any(p.get("filled") for p in parts) else None
+
+
+def _filled_in(text: str, state: dict, variables: dict | None, secrets: Any, *,
+               whole: bool = False) -> list[tuple[str, bool]] | None:
+    """`text` in pieces, each `(words, filled)`: the author's words as written, and what each reference to the run or
+    the workspace reads as, by `render_state_refs`'s rules. None when `whole` and a reference cannot be given whole."""
     from core import templating as _templating
     from core.secret_scrub import held_secrets
     from core.step_refs import MissingOutput, for_person, is_ref
 
     from .context import _not_there, ran_zero
 
-    if not isinstance(text, str) or "{{" not in text:
-        return text
     context = {"state": state, "global": variables or {}}
     held: set[str] | None = None
 
@@ -3128,11 +3163,8 @@ def render_state_refs(text: str, state: dict, variables: dict | None = None, sec
             raise _NotWhole(said)
         return said
 
-    def _resolve(match: re.Match) -> str:
+    def _resolve(match: re.Match, parts: list[str]) -> str:
         nonlocal held
-        parts = match.group(1).split(".")
-        if parts[0] not in ("state", "global") or len(parts) < 2:
-            return match.group(0)
         if parts[0] == "state":
             if said := ran_zero(state, parts[1]):
                 return _short(f"(nothing: {said})")
@@ -3159,10 +3191,20 @@ def render_state_refs(text: str, state: dict, variables: dict | None = None, sec
             raise _NotWhole("no value")
         return "" if value is None else str(value)
 
+    pieces: list[tuple[str, bool]] = []
+    at = 0
     try:
-        return _templating.REF.sub(_resolve, text)
+        for match in _templating.REF.finditer(text):
+            pieces.append((text[at:match.start()], False))
+            parts = match.group(1).split(".")
+            # A bare `{{ x }}` names nothing of the run's: the author's words, left as written.
+            named = parts[0] in ("state", "global") and len(parts) > 1
+            pieces.append((_resolve(match, parts), True) if named else (match.group(0), False))
+            at = match.end()
     except _NotWhole:
         return None
+    pieces.append((text[at:], False))
+    return pieces
 
 
 def shown_fields(fields: Any, state: dict, variables: dict | None = None, secrets: Any = (),
@@ -3529,6 +3571,18 @@ async def needed_by_a_send(step: StepConfig, engine: "OrchestrationEngine") -> s
     return needed
 
 
+async def asked_parts_of(asked: str, run: Any, variables: dict | None, secrets: Any) -> list[dict] | None:
+    """The parts of the question `run` asks with the words `asked` (`question_parts`, F1828); None when nothing is
+    filled in, and for Synapse AI's own run, whose questions it writes in Markdown on purpose (its plan, its change):
+    its panel draws those words as they are."""
+    parts = question_parts(asked, run.shared_state, variables, secrets)
+    if parts is None:
+        return None
+    from core.native_builder.identity import is_builder_run
+
+    return None if await is_builder_run(run) else parts
+
+
 class HumanStepExecutor:
     """Pause execution and request human input.
 
@@ -3544,8 +3598,11 @@ class HumanStepExecutor:
         # The workspace's variables, a secret never shown (F1556): the question goes to a channel, an email and the API.
         variables = getattr(engine, "global_variables", None) or {}
         secrets = getattr(engine, "secret_variables", None) or frozenset()
-        prompt = render_state_refs(
-            step.human_prompt or "Please provide input to continue.", run.shared_state, variables, secrets)
+        asked = step.human_prompt or "Please provide input to continue."
+        # Which of its words the run filled in (F1828): the app shows those as written, the author's as Markdown.
+        parts = await asked_parts_of(asked, run, variables, secrets)
+        prompt = "".join(p["text"] for p in parts) if parts else render_state_refs(
+            asked, run.shared_state, variables, secrets)
         # Its fields as the person reads them (F1556): every door reads these, and the answer is checked against them.
         # A field a later send needs, asked as required (F1753): an approval that leaves it blank is refused.
         fields = shown_fields(step.human_fields, run.shared_state, variables, secrets,
@@ -3569,6 +3626,9 @@ class HumanStepExecutor:
             # The object a panel draws the question from, when the context is one that names itself (F795): Synapse
             # AI's checked Change. The prompt's words stay the question for everything else that reads it.
             **({"context": typed} if typed is not None else {}),
+            # The question's words in parts, each value the run filled in apart (F1828): the app's pages read these;
+            # a channel, an email, v1 and MCP read `prompt`, which they join to.
+            **({"prompt_parts": parts} if parts else {}),
         }
 
 

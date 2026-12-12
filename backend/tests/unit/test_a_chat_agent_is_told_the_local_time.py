@@ -15,10 +15,11 @@ from core.tools import build_volatile_tail
 
 @pytest.fixture
 def in_new_york(monkeypatch):
-    monkeypatch.setenv("TZ", "America/New_York")
-    time.tzset()
-    yield
-    monkeypatch.undo()
+    # Only TZ is put back here: the other fixtures' patches stay until their own teardowns (F1850).
+    with monkeypatch.context() as patched:
+        patched.setenv("TZ", "America/New_York")
+        time.tzset()
+        yield
     time.tzset()
 
 

@@ -30,6 +30,7 @@ import { cn } from "@/lib/cn";
 import { count } from "@/lib/copy";
 import { modelOptions, withHints, withUnreachable } from "@/lib/models";
 
+import { ifMatch, isStaleSave, newestReads, STALE_EVAL } from "./evalsSave";
 import { useSettingsData } from "./hooks/useSettingsData";
 import { judgedWords } from "@/components/orchestration/WorkflowSettings";
 
@@ -46,6 +47,9 @@ type Rubric = {
     drop: number | null;
     baseline_runs: number;
     judge_model: string;
+    /** What its save writes, as stored, hashed (F1845): the editor's save names it as `If-Match`. Not `version`, which
+     *  is the one its scores are taken under. */
+    etag?: string;
 };
 
 type Trend = EvalTrendData & { rubric: Rubric | null };
@@ -61,6 +65,8 @@ type Suite = {
     cases: Case[];
     estimate: { cases: number; runs: number; judge_calls: number };
     running: boolean;
+    /** What its save writes, as stored, hashed (F1845). */
+    etag?: string;
 };
 
 type SuiteRun = {
@@ -92,9 +98,9 @@ type Open = { kind: "rubric" | "set"; id: string } | { kind: "new-rubric" | "new
 /** The judge-model picker's "nothing chosen" row: blank means the workspace's, then the default. */
 const JUDGE_DEFAULT = "__default__";
 
-type RubricDraft = Omit<Rubric, "id" | "version"> & { id?: string; version?: number };
+type RubricDraft = Omit<Rubric, "id" | "version" | "etag"> & { id?: string; version?: number };
 
-const BLANK: Omit<Rubric, "id" | "version"> = {
+const BLANK: Omit<Rubric, "id" | "version" | "etag"> = {
     name: "",
     description: "",
     criteria: [{ name: "", guidance: "" }],
@@ -121,38 +127,54 @@ export function EvalsScreen() {
     const [started, setStarted] = useState<Record<string, Started>>({});
     const [unstarted, setUnstarted] = useState<Record<string, boolean>>({});
     const detailRef = useRef<HTMLElement>(null);
+    // Bumped by "Load the saved copy" after a save refused as out of date (F1845): the open editor reopens on what is
+    // stored, not the copy it was made from.
+    const [reseed, setReseed] = useState(0);
+    // Which list reads are still the newest (F1845): a set poll sent before a save never puts the copy from before it
+    // back. The rubrics and workflows are read only by `refresh`; the sets by it and by the poll.
+    const [listReads] = useState(newestReads);
+    const [setReads] = useState(newestReads);
 
     const refresh = useCallback(async () => {
+        const lists = listReads.start();
+        const sets = setReads.start();
+        const list = (url: string) => fetch(url).then((res) => (res.ok ? res.json() : null)).catch(() => null);
         try {
-            const [r, o, s] = await Promise.all([
-                fetch("/api/rubrics").then((res) => (res.ok ? res.json() : [])),
-                fetch("/api/orchestrations").then((res) => (res.ok ? res.json() : [])),
-                fetch("/api/evals/suites").then((res) => (res.ok ? res.json() : [])),
-            ]);
-            setRubrics(r);
-            setOrchestrations(o);
-            setSuites(s);
-        } catch {
-            setRubrics([]);
-            setOrchestrations([]);
-            setSuites([]);
+            const [r, o, s] = await Promise.all([list("/api/rubrics"), list("/api/orchestrations"), list("/api/evals/suites")]);
+            // A read that failed keeps what the screen had: an empty list would close the open editor, edits and all.
+            if (listReads.keep(lists)) {
+                if (r) setRubrics(r);
+                if (o) setOrchestrations(o);
+            }
+            if (s && setReads.keep(sets)) setSuites(s);
         } finally {
             setLoading(false);
         }
-    }, []);
+    }, [listReads, setReads]);
 
-    /** The sets as read now, or null when the read failed. */
+    /** The sets as read now, or null when the read failed or a newer one was shown first (the screen keeps what it
+     *  had). */
     const refreshSuites = useCallback(async (): Promise<Suite[] | null> => {
+        const ticket = setReads.start();
         try {
             const res = await fetch("/api/evals/suites");
-            const list: Suite[] = res.ok ? await res.json() : [];
+            if (!res.ok) return null;
+            const list: Suite[] = await res.json();
+            if (!setReads.keep(ticket)) return null;
             setSuites(list);
-            return res.ok ? list : null;
+            return list;
         } catch {
-            setSuites([]);
             return null;
         }
-    }, []);
+    }, [setReads]);
+
+    /** "Load the saved copy", after a save refused as made from an older copy (F1845): read again and reopen the
+     *  editor on what is stored. Until the person asks, the editor keeps what they typed, and a set's suggested cases
+     *  (a paid model call). */
+    const loadSaved = useCallback(async () => {
+        await refresh();
+        setReseed((n) => n + 1);
+    }, [refresh]);
 
     useEffect(() => {
         void refresh();
@@ -316,18 +338,19 @@ export function EvalsScreen() {
                             </EmptyState>
                         ) : open.kind === "rubric" || open.kind === "new-rubric" ? (
                             <RubricDetail
-                                key={openRubric ? `${openRubric.id}:${openRubric.version}` : "new"}
+                                key={openRubric ? `${openRubric.id}:${openRubric.version}:${reseed}` : "new"}
                                 rubric={openRubric}
                                 rubrics={rubrics}
                                 orchestrations={orchestrations}
                                 onToast={show}
                                 onSaved={async (id) => { await refresh(); setPicked({ kind: "rubric", id }); }}
+                                onLoadSaved={loadSaved}
                                 onDeleted={async () => { setPicked(null); await refresh(); }}
                                 onCancelNew={() => setPicked(null)}
                             />
                         ) : (
                             <SetDetail
-                                key={openSuite?.id ?? "new"}
+                                key={openSuite ? `${openSuite.id}:${reseed}` : "new"}
                                 suite={openSuite}
                                 orchestrations={orchestrations}
                                 starting={!!openSuite && !!started[openSuite.id]}
@@ -336,6 +359,7 @@ export function EvalsScreen() {
                                 onStarted={(runId) => openSuite && onStarted(openSuite.id, runId)}
                                 onChanged={async () => { await refreshSuites(); }}
                                 onSaved={async (id) => { await refreshSuites(); setPicked({ kind: "set", id }); }}
+                                onLoadSaved={loadSaved}
                                 onDeleted={async () => { setPicked(null); await refreshSuites(); }}
                                 onCancelNew={() => setPicked(null)}
                             />
@@ -348,20 +372,55 @@ export function EvalsScreen() {
     );
 }
 
+/** A save refused as made from an older copy (F1845): said where the person is, what they typed kept on screen, and
+ *  one way on: the saved copy, loaded when they ask. Never a "keep mine" that would write over the newer save. */
+function Refused({ busy, onLoadSaved }: { busy: boolean; onLoadSaved: () => Promise<void> }) {
+    return (
+        <div role="alert" className="flex flex-wrap items-center gap-3 rounded-md border border-danger/40 bg-danger/5 px-3 py-2 text-sm text-text">
+            <span className="min-w-0 flex-1">{STALE_EVAL}</span>
+            <Button size="sm" variant="secondary" disabled={busy} onClick={() => void onLoadSaved()}>
+                Load the saved copy
+            </Button>
+        </div>
+    );
+}
+
 function RubricDetail({
-    rubric, rubrics, orchestrations, onToast, onSaved, onDeleted, onCancelNew,
+    rubric, rubrics, orchestrations, onToast, onSaved, onLoadSaved, onDeleted, onCancelNew,
 }: {
     rubric: Rubric | null;
     rubrics: Rubric[];
     orchestrations: Orchestration[];
     onToast: ToastFn;
     onSaved: (id: string) => Promise<void>;
+    /** Reopens the editor on what is stored, after a save refused as made from an older copy (F1845). */
+    onLoadSaved: () => Promise<void>;
     onDeleted: () => Promise<void>;
     onCancelNew: () => void;
 }) {
     const fresh = (): RubricDraft => (rubric ? { ...rubric } : { ...BLANK, criteria: [{ name: "", guidance: "" }] });
     const [draft, setDraft] = useState<RubricDraft>(fresh);
     const [busy, setBusy] = useState(false);
+    // The copy the draft was made from (F1845): as read when this editor opened, moved only by its own saves, so a
+    // save from an older copy is refused rather than putting back what was saved since.
+    const read = useRef(rubric?.etag);
+    // One save at a time: a second click while one is on its way would name the same etag and be refused.
+    const saving = useRef(false);
+    // A save refused as made from an older copy (F1845): the draft stays until "Load the saved copy".
+    const [refused, setRefused] = useState(false);
+    // Cancel makes the draft again from the copy shown, so that copy is the one its next save names; after a refusal
+    // that copy is out of date, so Cancel loads the saved one. Never while a save is out (F1845): the draft would be
+    // the copy from before the save while the editor named the copy the save made, and its next save would quietly
+    // put back what had just been saved.
+    const reopen = () => {
+        if (saving.current) return;
+        if (refused) {
+            void onLoadSaved();
+            return;
+        }
+        read.current = rubric?.etag;
+        setDraft(fresh());
+    };
     const [confirmDelete, setConfirmDelete] = useState(false);
     const { models } = useSettingsData();
 
@@ -407,6 +466,8 @@ function RubricDetail({
             onToast("Runs to compare with must be a whole number, at least 1.", "danger");
             return;
         }
+        if (saving.current) return;
+        saving.current = true;
         setBusy(true);
         try {
             const body = {
@@ -422,7 +483,7 @@ function RubricDetail({
             const res = draft.id
                 ? await fetch(`/api/rubrics/${draft.id}`, {
                     method: "PUT",
-                    headers: { "Content-Type": "application/json" },
+                    headers: { "Content-Type": "application/json", ...ifMatch(read.current) },
                     body: JSON.stringify(body),
                 })
                 : await fetch("/api/rubrics", {
@@ -430,8 +491,16 @@ function RubricDetail({
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify(body),
                 });
-            if (!res.ok) throw new Error(await res.text());
+            if (!res.ok) {
+                const detail = (await res.json().catch(() => null))?.detail;
+                if (isStaleSave(res.status, detail)) {
+                    setRefused(true);
+                    return;
+                }
+                throw new Error();
+            }
             const saved: Rubric = await res.json();
+            read.current = saved.etag;
             const bumped = draft.version !== undefined && saved.version > draft.version;
             onToast(
                 bumped
@@ -443,6 +512,7 @@ function RubricDetail({
         } catch {
             onToast("Could not save the rubric.", "danger");
         } finally {
+            saving.current = false;
             setBusy(false);
         }
     }
@@ -748,12 +818,13 @@ function RubricDetail({
                         />
                     </Field>
 
+                    {refused && <Refused busy={busy} onLoadSaved={onLoadSaved} />}
                     <div className="flex gap-2">
-                        <Button onClick={saveRubric} disabled={busy || !draft.name.trim()}>
+                        <Button onClick={saveRubric} disabled={busy || refused || !draft.name.trim()}>
                             {busy ? "Saving…" : "Save rubric"}
                         </Button>
                         {/* A new rubric is dropped; a saved one goes back to what was saved. */}
-                        <Button variant="ghost" onClick={() => (rubric ? setDraft(fresh()) : onCancelNew())}>
+                        <Button variant="ghost" disabled={busy} onClick={() => (rubric ? reopen() : onCancelNew())}>
                             Cancel
                         </Button>
                     </div>
@@ -783,7 +854,8 @@ function RubricDetail({
  * saved on arrival: a set the model wrote unattended tests what it finds easy.
  */
 function SetDetail({
-    suite, orchestrations, starting, unstarted, onToast, onStarted, onChanged, onSaved, onDeleted, onCancelNew,
+    suite, orchestrations, starting, unstarted, onToast, onStarted, onChanged, onSaved, onLoadSaved, onDeleted,
+    onCancelNew,
 }: {
     suite: Suite | null;
     orchestrations: Orchestration[];
@@ -795,12 +867,31 @@ function SetDetail({
     onStarted: (runId: string) => void;
     onChanged: () => Promise<void>;
     onSaved: (id: string) => Promise<void>;
+    /** Reopens the editor on what is stored, after a save refused as made from an older copy (F1845). */
+    onLoadSaved: () => Promise<void>;
     onDeleted: () => Promise<void>;
     onCancelNew: () => void;
 }) {
-    type Draft = Omit<Suite, "id" | "estimate" | "running"> & { id?: string };
+    type Draft = Omit<Suite, "id" | "estimate" | "running" | "etag"> & { id?: string };
     const fresh = (): Draft => (suite ? { ...suite } : { id: undefined, name: "", orchestration_id: "", cases: [] });
     const [draft, setDraft] = useState<Draft>(fresh);
+    // As the rubric editor's (F1845): the copy the draft was made from, moved only by this editor's own saves, never
+    // by the screen's poll, which re-reads the sets every few seconds while one runs.
+    const read = useRef(suite?.etag);
+    const saving = useRef(false);
+    // As the rubric editor's (F1845): a refused save keeps the draft and the suggestions until "Load the saved copy".
+    const [refused, setRefused] = useState(false);
+    // As the rubric editor's Cancel: the draft and the copy its save names, both from the set as shown; never while a
+    // save is out.
+    const reopen = () => {
+        if (saving.current) return;
+        if (refused) {
+            void onLoadSaved();
+            return;
+        }
+        read.current = suite?.etag;
+        setDraft(fresh());
+    };
     const [proposed, setProposed] = useState<Case[] | null>(null);
     const [busy, setBusy] = useState(false);
     const [history, setHistory] = useState<SuiteRun[] | null>(null);
@@ -829,6 +920,8 @@ function SetDetail({
     }, [inFlight, loadHistory]);
 
     async function save() {
+        if (saving.current) return;
+        saving.current = true;
         setBusy(true);
         try {
             const body = {
@@ -838,21 +931,30 @@ function SetDetail({
             };
             const res = draft.id
                 ? await fetch(`/api/evals/suites/${draft.id}`, {
-                    method: "PUT", headers: { "Content-Type": "application/json" },
+                    method: "PUT", headers: { "Content-Type": "application/json", ...ifMatch(read.current) },
                     body: JSON.stringify(body),
                 })
                 : await fetch("/api/evals/suites", {
                     method: "POST", headers: { "Content-Type": "application/json" },
                     body: JSON.stringify(body),
                 });
-            if (!res.ok) throw new Error();
+            if (!res.ok) {
+                const detail = (await res.json().catch(() => null))?.detail;
+                if (isStaleSave(res.status, detail)) {
+                    setRefused(true);
+                    return;
+                }
+                throw new Error();
+            }
             const saved = await res.json().catch(() => null);
+            read.current = saved?.etag;
             onToast("Set saved.");
             setProposed(null);
             await onSaved(saved?.id ?? draft.id ?? "");
         } catch {
             onToast("Could not save the set.", "danger");
         } finally {
+            saving.current = false;
             setBusy(false);
         }
     }
@@ -1128,12 +1230,14 @@ function SetDetail({
                         </Button>
                     </div>
 
+                    {refused && <Refused busy={busy} onLoadSaved={onLoadSaved} />}
                     <div className="flex gap-2">
-                        <Button onClick={save} disabled={busy || !draft.name.trim() || !draft.orchestration_id}>
+                        <Button onClick={save} disabled={busy || refused || !draft.name.trim() || !draft.orchestration_id}>
                             {busy ? "Saving…" : "Save set"}
                         </Button>
                         {/* A new set is dropped; a saved one goes back to what was saved. */}
-                        <Button variant="ghost" onClick={() => { setProposed(null); if (suite) setDraft(fresh()); else onCancelNew(); }}>
+                        <Button variant="ghost" disabled={busy}
+                                onClick={() => { setProposed(null); if (suite) reopen(); else onCancelNew(); }}>
                             Cancel
                         </Button>
                     </div>

@@ -54,10 +54,11 @@ async def workspace():
     await _run("run_bad", "orch_inv", "failed", started=_ago(hours=1), error="Slack refused")
     await _run("run_wait", "orch_inv", "paused", started=_ago(minutes=5), waiting_for_human=True,
                human_prompt="Send it?")
-    await channels.save_channel({"id": "chn_tg", "name": "Patient chat", "platform": "telegram", "enabled": True})
+    await channels.save_channel({"id": "chn_tg", "name": "Patient chat", "platform": "telegram", "enabled": True},
+                                create=True)
     await channels.assign_channel("chn_tg", "agent_desk")
     await channels.save_channel({"id": "chn_ph", "name": "Front line", "platform": "twilio_voice", "enabled": True,
-                                 "voice": {"number": "+14155550142", "language": "en-US"}})
+                                 "voice": {"number": "+14155550142", "language": "en-US"}}, create=True)
     await save_widget({"id": "w1", "name": "Website helper", "agent_id": "agent_desk",
                        "allowed_origins": ["https://harbordental.example"], "enabled": True})
     await save_tool({"name": "invoice_total", "description": "Totals an invoice's lines", "tool_type": "python",

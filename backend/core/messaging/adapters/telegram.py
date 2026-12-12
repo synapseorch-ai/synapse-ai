@@ -100,7 +100,9 @@ class TelegramAdapter(MessagingAdapter):
         if not secret:
             secret = _secrets.token_urlsafe(32)
             self.channel.setdefault("credentials", {})["webhook_secret"] = secret
-            await channel_store.save_channel(self.channel)
+            # The secret alone, over the channel as stored (F1847): never this adapter's copy from its start, which
+            # would put back a rename or a setting saved since.
+            await channel_store.set_channel_credential(self.channel_id, "webhook_secret", secret)
 
         url = f"{base}/api/messaging/telegram/webhook/{self.channel_id}"
         async with httpx.AsyncClient(timeout=30) as client:

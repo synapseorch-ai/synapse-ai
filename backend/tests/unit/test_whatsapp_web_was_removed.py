@@ -33,7 +33,9 @@ async def _carried_over() -> dict:
     door."""
     doc = {"id": "chn_old_wa", "name": "Shop WhatsApp", "platform": "whatsapp", "enabled": True, "status": "running",
            "last_error": None, "credentials": dict(WEB), "agent_id": "agent_x"}
-    await store._save_raw([*(await store._load_raw()), doc])
+    from core.store import collections
+
+    await collections.put_item("messaging_channels", doc["id"], doc)
     return doc
 
 

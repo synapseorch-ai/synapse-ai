@@ -172,6 +172,11 @@ export type RunRecord = {
     sharedState: Record<string, unknown>;
     tasks: Task[];
     humanPrompt: string | null;
+    /**
+     * The question in its parts, each value the run filled in apart (F1828): the card shows those as
+     * written and the author's words as Markdown. Absent, or not spelling `humanPrompt`: drawn as before.
+     */
+    humanPromptParts?: import('../ui/markdownValues').QuestionPart[] | null;
     humanFields: import('../orchestration/humanFields').HumanField[] | null;
     /** What the question is about (OSS sends it), shown above it. */
     humanContext?: string | null;

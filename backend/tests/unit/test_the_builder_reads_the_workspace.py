@@ -62,10 +62,10 @@ async def test_schedules_say_on_or_paused_and_when():
 async def test_channels_and_phone_numbers_never_carry_a_secret():
     from core.messaging import store
     await store.save_channel({"id": "chn_tg", "name": "Patient chat", "platform": "telegram", "enabled": True,
-                              "credentials": {"bot_token": TOKEN}})
+                              "credentials": {"bot_token": TOKEN}}, create=True)
     await store.save_channel({"id": "chn_ph", "name": "Front desk line", "platform": "twilio_voice", "enabled": True,
                               "credentials": {"api_key_secret": TOKEN},
-                              "voice": {"number": "+14155550142", "language": "en-US"}})
+                              "voice": {"number": "+14155550142", "language": "en-US"}}, create=True)
     channels, phone = await _read(topic="channels"), await _read(topic="phone")
     assert [(c["name"], c["platform"], c["on"]) for c in channels["items"]] == [("Patient chat", "telegram", True)]
     assert phone["items"][0]["number"] == "+14155550142" and phone["items"][0]["on"] is True
@@ -76,7 +76,8 @@ async def test_a_channel_whose_agent_is_gone_says_so():
     """Found on cloud dev (BWA1's browser pass): a channel still assigned to a deleted agent came back as a bare id,
     and the model guessed a name for it."""
     from core.messaging import store
-    await store.save_channel({"id": "chn_tg2", "name": "Patient chat", "platform": "telegram", "enabled": True})
+    await store.save_channel({"id": "chn_tg2", "name": "Patient chat", "platform": "telegram", "enabled": True},
+                             create=True)
     await store.assign_channel("chn_tg2", "agent_gone0000")
     (item,) = (await _read(topic="channels"))["items"]
     assert item["agents"] == ["an agent that no longer exists (agent_gone0000)"]

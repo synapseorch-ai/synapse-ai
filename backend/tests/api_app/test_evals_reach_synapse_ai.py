@@ -169,7 +169,7 @@ class TestScoresAndTheHost:
     async def test_a_host_s_own_way_is_used_on_every_door(self):
         seen = []
 
-        async def save_rubric(caller, body, rubric_id):
+        async def save_rubric(caller, body, rubric_id, read):
             seen.append((caller.role, body["name"], rubric_id))
             raise ToolRefusal("The Solo plan includes 3 rubrics. Delete one, or upgrade.")
 

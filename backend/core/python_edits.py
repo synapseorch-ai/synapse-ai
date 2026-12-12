@@ -19,6 +19,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from core.loop_lock import LoopLock
+
 #: The most sample inputs one change runs, and what of each run's output the review shows.
 MAX_SAMPLES, SHOWN = 3, 400
 #: A failure that says only that the network was not there (a refused or unreachable connection, a name not resolved).
@@ -117,12 +119,24 @@ async def passed(code: str, samples: list[dict]) -> bool:
                for row in await collections.load(PASSES))
 
 
+#: How many passes are kept, the newest.
+KEEP_PASSES = 50
+#: One write of the passes at a time among this process's coroutines (F1847).
+_passes_lock = LoopLock()
+
+
 async def keep_pass(code: str, samples: list[dict]) -> None:
+    """Remember a pass of "Test this fix": its own row, then the oldest beyond `KEEP_PASSES` deleted by key (F1847).
+    The whole list written back from one read forgot a pass kept meanwhile, so that fix was asked to be tested
+    again."""
     from core.store import collections
 
     key = digest(code, samples)
-    rows = [r for r in await collections.load(PASSES) if isinstance(r, dict) and r.get("id") != key][-49:]
-    await collections.save(PASSES, [*rows, {"id": key, "digest": key, "passed": True}])
+    async with _passes_lock():
+        await collections.put_item(PASSES, key, {"id": key, "digest": key, "passed": True})
+        keys = [k for k, _row in await collections.load_keyed(PASSES)]
+        if len(keys) > KEEP_PASSES:
+            await collections.write_items(PASSES, delete_keys=keys[:-KEEP_PASSES])
 
 
 def is_tested(fields: dict) -> Any:

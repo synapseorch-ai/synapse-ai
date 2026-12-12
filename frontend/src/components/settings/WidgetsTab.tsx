@@ -11,6 +11,8 @@ import {
 } from '@/components/ui';
 import { widgetSnippet } from '@/lib/widgetSnippet';
 
+import { ifMatchVersion, isStaleSave, refusalWords, STALE_WIDGET } from './widgetSave';
+
 interface WidgetRecord {
     id: string;
     name: string;
@@ -32,6 +34,8 @@ interface WidgetRecord {
     /** The tools a visitor's turn may use — none unless ticked (F280). Absent
      *  on a widget saved before the list existed, which means none. */
     visitor_tools?: string[];
+    /** What the save writes, as read (F1842): sent back as `If-Match`, so a save from an older copy is refused. */
+    version?: string;
 }
 
 interface AgentOption { id: string; name: string }
@@ -88,10 +92,17 @@ export const WidgetsTab = () => {
     const [creating, setCreating] = useState(false);
     const [form, setForm] = useState({ ...BLANK });
     const [error, setError] = useState('');
+    // Where the error is said: next to what failed (the form's Save changes, or the head's Disable and the rest).
+    const [errorAt, setErrorAt] = useState<'head' | 'save'>('head');
     const [copied, setCopied] = useState('');
     const [reloads, setReloads] = useState(0);
     const [loaded, setLoaded] = useState(false);
     const [confirming, setConfirming] = useState<'rotate' | 'delete' | null>(null);
+    // One save at a time (F1842): a second click while one is on its way named the same version, so it was refused
+    // and said nothing was saved over a save that had worked. The ref stops a click that lands before the buttons
+    // redraw as disabled.
+    const saving = useRef(false);
+    const [saveBusy, setSaveBusy] = useState(false);
     const frame = useRef<HTMLIFrameElement>(null);
     const detailRef = useRef<HTMLElement>(null);
     const { toast, show, dismiss } = useToast();
@@ -198,26 +209,50 @@ export const WidgetsTab = () => {
         setWidgets((all) => all.map((w) => (w.id === selectedId ? { ...w, ...patch } : w)));
 
     /** `patch` rather than reading `selected` again: a toggle that saved from
-     *  the closure would send the value it had before the toggle. */
+     *  the closure would send the value it had before the toggle.
+     *
+     *  It names the version it read (F1842): a save from an older copy (another tab, a page the browser brought
+     *  back) is refused rather than switching a widget back on, or putting back its old sites, over what was saved
+     *  since. Refused, it says so and reads the widgets again. Saved, the new version is held at once, so a next save
+     *  made before the widgets are read again is not refused. */
     const save = async (patch: Partial<WidgetRecord> = {}) => {
-        if (!selected) return;
+        if (!selected || saving.current) return;
+        saving.current = true;
+        setSaveBusy(true);
         setError('');
-        const response = await fetch(`/api/widgets/${selected.id}`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ...selected, ...patch }),
-        });
-        if (!response.ok) {
-            setError((await response.json().catch(() => ({}))).detail ?? 'Could not save.');
-            return;
+        setErrorAt('enabled' in patch ? 'head' : 'save');
+        try {
+            const response = await fetch(`/api/widgets/${selected.id}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json', ...ifMatchVersion(selected) },
+                body: JSON.stringify({ ...selected, ...patch }),
+            });
+            if (!response.ok) {
+                const detail = (await response.json().catch(() => ({}))).detail;
+                if (isStaleSave(response.status, detail)) {
+                    setError(STALE_WIDGET);
+                    load();
+                    return;
+                }
+                setError(refusalWords(detail, 'Could not save.'));
+                return;
+            }
+            const saved: Partial<WidgetRecord> = await response.json().catch(() => ({}));
+            if (saved.version) {
+                setWidgets((all) => all.map((w) => (w.id === selected.id ? { ...w, version: saved.version } : w)));
+            }
+            if (!('enabled' in patch)) show('Saved.');
+            load();
+        } finally {
+            saving.current = false;
+            setSaveBusy(false);
         }
-        if (!('enabled' in patch)) show('Saved.');
-        load();
     };
 
     const uploadLogo = async (file: File) => {
         if (!selected) return;
         setError('');
+        setErrorAt('head');
         const body = new FormData();
         body.append('file', file);
         const response = await fetch(`/api/widgets/${selected.id}/logo`, { method: 'POST', body });
@@ -312,7 +347,7 @@ export const WidgetsTab = () => {
                                     sub={<>{agentName(selected.agent_id)}{!selected.enabled && ' · Off'}</>}
                                     actions={
                                         <>
-                                            <Button variant="secondary" onClick={() => save({ enabled: !selected.enabled })}>
+                                            <Button variant="secondary" onClick={() => save({ enabled: !selected.enabled })} disabled={saveBusy}>
                                                 {selected.enabled ? 'Disable' : 'Enable'}
                                             </Button>
                                             <IconButton icon={RefreshCw} label="Issue a new key" onClick={() => setConfirming('rotate')} />
@@ -320,7 +355,7 @@ export const WidgetsTab = () => {
                                         </>
                                     }
                                 />
-                                <ErrorNote>{error}</ErrorNote>
+                                <ErrorNote>{errorAt === 'head' ? error : ''}</ErrorNote>
 
                                 <div className="grid items-start gap-6 @[52rem]:grid-cols-[minmax(0,1fr)_360px]">
                                     {/*
@@ -497,8 +532,9 @@ export const WidgetsTab = () => {
                                             </div>
                                         </div>
 
-                                        <div>
-                                            <Button onClick={() => save()}>Save changes</Button>
+                                        <div className="grid justify-items-start gap-3">
+                                            <ErrorNote>{errorAt === 'save' ? error : ''}</ErrorNote>
+                                            <Button onClick={() => save()} disabled={saveBusy}>Save changes</Button>
                                         </div>
                                     </div>
 

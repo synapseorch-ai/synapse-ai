@@ -33,7 +33,7 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { Check, ChevronRight, X } from 'lucide-react';
 
-import { Badge, Button, ErrorNote, Field, Markdown, Textarea } from '@/components/ui';
+import { Badge, Button, ErrorNote, Field, Textarea } from '@/components/ui';
 
 import { BrowserTurnCard } from '../browser/BrowserTurnCard';
 import { browserTurnOf } from '../browser/model';
@@ -41,6 +41,7 @@ import { HumanFieldsForm } from '../orchestration/HumanFieldsForm';
 import { humanAnswer, humanFieldLabel, initialHumanValues, type HumanValues } from '../orchestration/humanFields';
 import { useRunHost } from './host';
 import { DELETED_WORKFLOW, decisionField, questionKeyOf, type RunRecord } from './model';
+import { Question } from './Question';
 import { Took } from './When';
 
 export type ApprovalDraft = {
@@ -170,13 +171,17 @@ function ApprovalCardFor({
                             : 'From this run'}
                     </figcaption>
                     <div className="max-h-64 overflow-y-auto rounded-md border border-border bg-surface p-4 [overflow-wrap:anywhere]">
-                        <Markdown>{run.humanContext}</Markdown>
+                        {/* A value of the run's, shown as written as one filled into the question is (F1828). */}
+                        <p className="m-0 whitespace-pre-wrap text-sm leading-relaxed text-text">
+                            {typeof run.humanContext === 'string' ? run.humanContext : null}
+                        </p>
                     </div>
                 </figure>
             )}
             <div className="max-w-[62ch] text-[17px] leading-normal tracking-[-0.012em] text-text [overflow-wrap:anywhere]">
-                {/* As written: a question typed line by line keeps its lines (U70). */}
-                <Markdown breaks>{run.humanPrompt ?? ''}</Markdown>
+                {/* As written: a question typed line by line keeps its lines (U70), and a value the run filled in
+                    reads character for character, as it goes out (F1828). */}
+                <Question text={run.humanPrompt ?? ''} parts={run.humanPromptParts} />
             </div>
             {host.canAnswer && (others.length > 0 || !fields.length) && (
                 <div className="grid max-w-xl gap-3">

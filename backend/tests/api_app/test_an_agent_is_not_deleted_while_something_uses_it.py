@@ -40,9 +40,9 @@ class TestTheDeleteRoute:
         from core.messaging import store as messaging
         await save_widget({"name": "Support", "agent_id": "agent_desk"})
         await messaging.save_channel({"id": "ch_tg", "name": "Team Telegram", "platform": "telegram",
-                                      "agent_id": "agent_desk", "config": {}})
+                                      "agent_id": "agent_desk", "config": {}}, create=True)
         await messaging.save_channel({"id": "ch_ph", "name": "Main line", "platform": "twilio_voice",
-                                      "agent_id": "agent_desk", "config": {}})
+                                      "agent_id": "agent_desk", "config": {}}, create=True)
 
         resp = await client.delete("/api/agents/agent_desk")
 

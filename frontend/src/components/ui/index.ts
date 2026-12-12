@@ -32,6 +32,7 @@ export { controlStyles, type ControlSize } from "./control-styles";
 export { Field, FieldRow, Input, SearchInput, Textarea } from "./input";
 export { TextLink, type TextLinkVariant } from "./link";
 export { Markdown, TaskBox } from "./markdown";
+export { asWritten, questionSource, type QuestionPart } from "./markdownValues";
 export {
   CellStack,
   TBody,

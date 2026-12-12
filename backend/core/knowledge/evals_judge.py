@@ -136,12 +136,15 @@ def check_families(judge: EvalJudgeRequest) -> str | None:
 # ── the rubric ────────────────────────────────────────────────────────────────
 
 async def rubric() -> dict:
-    """The "Grounded in cited sources" rubric as stored (seeded the first time; a person may have edited it)."""
+    """The "Grounded in cited sources" rubric as stored (seeded the first time; a person may have edited it).
+
+    Seeded only where there is none (`seed_rubric`, F1844): written as a save, it put back every other rubric as it was
+    read before the write, and wrote over this one if another run seeded it and a person edited it in the meantime."""
     from core.evals import store
 
     found = await store.get_rubric(RUBRIC_ID)
     if found is None:
-        found = await store.save_rubric(dict(RUBRIC))
+        found = await store.seed_rubric(dict(RUBRIC))
     return found
 
 

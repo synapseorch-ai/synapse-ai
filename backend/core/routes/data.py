@@ -900,24 +900,22 @@ async def clear_memory_items(req: MemoryClearRequest):
 
     # Repositories
     if "repos" in items:
-        from core.store import collections
+        from core.routes.repos import clear_repos
 
-        repos = await collections.load("repos")
-        for repo in repos:
+        def drop(repo: dict) -> None:
             try:
                 from services.code_indexer import drop_index
                 drop_index(repo["id"])
             except Exception as e:
                 print(f"Error dropping index for repo {repo.get('id')}: {e}")
-        await collections.save("repos", [], key_field="path")
-        results["repos"] = f"Cleared {len(repos)} repo(s)"
+
+        # Only the repos read here, under the repo store's lock (F1847): one added meanwhile keeps its row and index.
+        results["repos"] = f"Cleared {await clear_repos(drop)} repo(s)"
 
     # Database configurations
     if "db_configs" in items:
-        from core.store import collections
+        from core.routes.db_configs import clear_db_configs
 
-        configs = await collections.load("db_configs")
-        await collections.save("db_configs", [])
-        results["db_configs"] = f"Cleared {len(configs)} config(s)"
+        results["db_configs"] = f"Cleared {await clear_db_configs()} config(s)"
 
     return {"status": "success", "cleared": results}

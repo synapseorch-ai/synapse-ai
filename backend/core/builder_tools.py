@@ -4119,7 +4119,9 @@ async def _dispatch(tool_name: str, args: dict, server_module: Any, events: list
         if not description:
             return {"error": "description is required — it is how an agent decides to load the skill"}
         document = {"id": name, "name": name, "description": description, "body": body}
-        await skills_mod.save_library([s for s in library if (s.get("name") or s.get("id")) != name] + [document])
+        # Only this skill's row (F1847): an edit of one deleted meanwhile, or a new one made meanwhile, says so.
+        if not await skills_mod.put_library_skill(document, only_new=existing is None, only_existing=existing is not None):
+            return {"error": f"Skill '{name}' was changed in the library meanwhile — read it again, then retry"}
         _emit(events, "skill", "updated" if existing else "created", name, name, document)
         return {
             "status": "updated" if existing else "created",

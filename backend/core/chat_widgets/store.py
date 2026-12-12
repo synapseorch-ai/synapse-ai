@@ -21,14 +21,21 @@ conversation is `allowed_origins` — see `core.chat_widgets.origins`.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from typing import Optional
 
 from core.chat_widgets import branding as _branding
 from core.chat_widgets import origins as _origins
 from core import visitor as _visitor
+from core.loop_lock import LoopLock
 from core.widget_token import new_public_key
 
 _COLLECTION = "chat_widgets"
+
+#: Every write here, one at a time among this process's coroutines (F1842; one lock per running event loop, F1844).
+#: Each widget is its own row, read and written in one step (`collections.update_item`): across processes that step is
+#: held only on Postgres, by its row lock; SQLite has none, so there only this lock holds it, in one process.
+_lock = LoopLock()
 
 #: Fallbacks for a widget the customer has not themed. Kept here rather than in
 #: the UI so the embed page and the settings screen cannot disagree.
@@ -60,11 +67,6 @@ def _now() -> str:
 async def _load_raw() -> list[dict]:
     from core.store import collections
     return await collections.load(_COLLECTION)
-
-
-async def _save_raw(data: list[dict]) -> None:
-    from core.store import collections
-    await collections.save(_COLLECTION, data)
 
 
 def public_view(widget: dict) -> dict:
@@ -103,17 +105,8 @@ async def get_by_public_key(public_key: str) -> Optional[dict]:
     return next((w for w in data if w.get("public_key") == public_key), None)
 
 
-async def save_widget(widget: dict) -> dict:
-    """Create or update. Mints the id and the public key on create."""
-    data = await _load_raw()
-    now = _now()
-
-    if not widget.get("id"):
-        widget["id"] = f"wgt_{new_public_key()[3:11]}"
-        widget["created_at"] = now
-    if not widget.get("public_key"):
-        widget["public_key"] = new_public_key()
-
+def _settled(widget: dict, now: str) -> dict:
+    """`widget` as a save writes it: stamped, every field left unset at its default, the rest held to their rules."""
     widget["updated_at"] = now
     # `setdefault` is not enough: the API model supplies `""` for every unset
     # string, so the key is present and the default never lands. An empty theme
@@ -130,30 +123,88 @@ async def save_widget(widget: dict) -> dict:
     # a value the API let through — the accent in particular is interpolated
     # into a CSS custom property.
     _branding.clean(widget)
+    return widget
 
-    idx = next((i for i, w in enumerate(data) if w.get("id") == widget["id"]), None)
-    if idx is not None:
-        existing = data[idx]
+
+async def save_widget(widget: dict, *, check: Callable[[dict | None], None] | None = None) -> dict:
+    """Create or update. Mints the id and the public key on create.
+
+    One widget is written, never the list (F1842): a save that wrote every widget as it had read them put back a
+    change made to another meanwhile (one switched off came back on). `check` sees the widget as stored, in the same
+    step as the write (None when it is gone), and refuses by raising: nothing is written then. Without one, a widget
+    deleted meanwhile is written back, as it always was.
+
+    The logo is kept as stored (F1846): it has a door of its own (`set_logo`), and the form a save sends has none, so
+    a save that wrote it blanked it: Save changes after an upload, or a tab read before another set one.
+    """
+    from core.store import collections
+
+    now = _now()
+    creating = not widget.get("id")
+    if creating:
+        widget["id"] = f"wgt_{new_public_key()[3:11]}"
+        widget["created_at"] = now
+    if not widget.get("public_key"):
+        widget["public_key"] = new_public_key()
+
+    _settled(widget, now)
+
+    def over(existing: dict) -> dict:
+        if check is not None:
+            check(existing)
         widget["created_at"] = existing.get("created_at", now)
         # The key is the customer's published address. A save that omitted it —
         # renaming the widget, say — must never rotate it and break every page
         # that already carries the snippet.
         widget["public_key"] = existing.get("public_key") or widget["public_key"]
-        data[idx] = widget
-    else:
-        data.append(widget)
+        widget["logo"] = existing.get("logo") or ""
+        return widget
 
-    await _save_raw(data)
+    async with _lock():
+        if not creating and await collections.update_item(_COLLECTION, widget["id"], over) is not None:
+            return widget
+        if not creating and check is not None:
+            check(None)
+        await collections.put_item(_COLLECTION, widget["id"], widget)
     return widget
 
 
+async def change_widget(widget_id: str, change: Callable[[dict], dict]) -> Optional[dict]:
+    """Only what `change` gives, over the widget as stored: what a card changes. None when there is no such widget.
+
+    `change(stored)` is called in the same locked step as the write (F1842), so the fields it does not name are as
+    stored at the write, not as read before it: merged over an earlier read, a card's change put back a tab's save
+    made in between. The logo and the key are kept; `change` refuses by raising, and nothing is written then.
+    """
+    from core.store import collections
+
+    def over(existing: dict) -> dict:
+        return _settled({**existing, **change(existing)}, _now())
+
+    async with _lock():
+        return await collections.update_item(_COLLECTION, widget_id, over)
+
+
 async def delete_widget(widget_id: str) -> bool:
-    data = await _load_raw()
-    remaining = [w for w in data if w.get("id") != widget_id]
-    if len(remaining) == len(data):
-        return False
-    await _save_raw(remaining)
-    return True
+    from core.store import collections
+
+    async with _lock():
+        return await collections.delete_item(_COLLECTION, widget_id)
+
+
+async def set_logo(widget_id: str, logo: str) -> Optional[dict]:
+    """Only the logo: a `data:` URI, or "" for none (F1846). None when there is no such widget.
+
+    Its own write, as the key's is below: a save keeps the stored logo, so the logo can't go through one, and every
+    other field is written as stored, not as read before this (one read earlier put back a tab's save made in between).
+    """
+    from core.store import collections
+
+    def with_logo(existing: dict) -> dict:
+        return {**existing, "logo": logo, "updated_at": _now()}
+
+    async with _lock():
+        return await collections.update_item(_COLLECTION, widget_id, with_logo)
 
 
 async def rotate_public_key(widget_id: str) -> Optional[dict]:
@@ -163,15 +214,14 @@ async def rotate_public_key(widget_id: str) -> Optional[dict]:
     old key stops resolving immediately, so no new conversation starts on it.
     Conversations already holding a visitor token run to its expiry.
     """
-    data = await _load_raw()
-    idx = next((i for i, w in enumerate(data) if w.get("id") == widget_id), None)
-    if idx is None:
-        return None
+    from core.store import collections
+
     # Written here rather than through `save_widget`, which deliberately refuses
     # to change a key: an ordinary save must never rotate the customer's
     # published address, so rotation cannot go through the path that enforces
     # that. Two callers, two rules, and neither can be mistaken for the other.
-    data[idx]["public_key"] = new_public_key()
-    data[idx]["updated_at"] = _now()
-    await _save_raw(data)
-    return data[idx]
+    def rotated(existing: dict) -> dict:
+        return {**existing, "public_key": new_public_key(), "updated_at": _now()}
+
+    async with _lock():
+        return await collections.update_item(_COLLECTION, widget_id, rotated)
