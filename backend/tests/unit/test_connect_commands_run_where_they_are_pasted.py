@@ -39,8 +39,8 @@ def _call(tmp_path: Path, expression: str):
     return json.loads(run.stdout)
 
 
-def _keyed(tmp_path: Path, client: str, shell: str | None = None) -> str:
-    given = {"url": URL, "key": KEY, "desktop": "oauth", **({"shell": shell} if shell else {})}
+def _keyed(tmp_path: Path, client: str, shell: str) -> str:
+    given = {"url": URL, "key": KEY, "desktop": "oauth", "shell": shell}
     return _call(tmp_path, f"c.snippetFor({json.dumps(client)}, {json.dumps(given)})")
 
 
@@ -56,28 +56,40 @@ def test_codex_signs_in_once(tmp_path):
     snippet = _call(tmp_path, f"c.signInSnippet('codex', {json.dumps(URL)})")
     assert _pasted(snippet) == [["codex", "mcp", "add", "synapse", "--url", URL]]
     where = _call(tmp_path, "c.signInWhere('codex')")
-    # The way back when the browser was closed or never opened.
-    assert "codex mcp login synapse" in where
+    # The way on when no browser opened (Codex prints the address and waits), and the way back when it was closed.
+    assert "open the link Codex prints" in where and "codex mcp login synapse" in where
     assert "on this computer" in where, "the browser hands the sign-in to Codex on its own computer only"
 
 
 def test_claude_code_s_key_setup_is_one_line_in_any_shell(tmp_path):
-    snippet = _keyed(tmp_path, "claude_code")
+    snippet = _keyed(tmp_path, "claude_code", "windows")
+    assert snippet == _keyed(tmp_path, "claude_code", "unix")
     assert "\n" not in snippet and "\\" not in snippet, "PowerShell and Command Prompt don't join a line at a backslash"
     assert _pasted(snippet) == [["claude", "mcp", "add", "--transport", "http", "synapse", URL,
                                  "--header", f"Authorization: Bearer {KEY}"]]
 
 
 def test_codex_s_key_setup_has_a_windows_form(tmp_path):
-    add = ["codex", "mcp", "add", "synapse", "--url", URL, "--bearer-token-env-var", "SYNAPSE_API_KEY"]
-    unix = _keyed(tmp_path, "codex")
-    assert unix == _keyed(tmp_path, "codex", "unix"), "the default is unchanged"
-    assert unix.startswith(f'export SYNAPSE_API_KEY="{KEY}"\n') and _pasted(unix) == [add]
+    add = ["codex", "mcp", "add", "synapse", "--url", URL, "--bearer-token-env-var", "SYNAPSE_MCP_KEY"]
+    unix = _keyed(tmp_path, "codex", "unix")
+    assert unix.startswith(f'export SYNAPSE_MCP_KEY="{KEY}"\n') and _pasted(unix) == [add]
     windows = _keyed(tmp_path, "codex", "windows")
     # `setx` is a program, so PowerShell and Command Prompt both run it, and the next terminal still has the key.
-    assert windows.splitlines() == [f'setx SYNAPSE_API_KEY "{KEY}"', " ".join(add)]
-    assert "new terminal" in _call(tmp_path, "c.snippetWhere('codex', 'windows')"), "setx leaves this terminal without it"
+    assert windows.splitlines() == [f'setx SYNAPSE_MCP_KEY "{KEY}"', " ".join(add)]
+    where = _call(tmp_path, "c.snippetWhere('codex', 'windows')")
+    assert "new terminal" in where, "setx leaves this terminal without it"
+    assert "restart the editor" in where, "an editor's own terminal has what the editor started with"
     assert "export" in _call(tmp_path, "c.snippetWhere('codex', 'unix')")
+
+
+def test_codex_s_key_is_not_the_one_our_own_command_reads(tmp_path):
+    """`synapse` reads `SYNAPSE_API_KEY` before the key it keeps, and `setx` sets a variable for good: the same name
+    would leave `synapse` refused in every new terminal once Codex's key is removed."""
+    target = (CONNECT.parents[3] / "synapse" / "client" / "target.py").read_text("utf-8")
+    ours = set(re.findall(r'getenv\("(\w+)"\)', target))
+    assert "SYNAPSE_API_KEY" in ours
+    for shell in ("unix", "windows"):
+        assert not ours & set(re.findall(r"\w+", _keyed(tmp_path, "codex", shell)))
 
 
 def test_the_shell_is_read_from_the_browser(tmp_path):
@@ -90,5 +102,11 @@ def test_both_screens_use_it_and_the_full_one_lets_you_switch():
     card = (CONNECT / "ConnectCard.tsx").read_text("utf-8")
     assert "<Segmented" in page and "hasShells(client.id)" in page, "Codex's setup says which terminal it is for"
     assert "WSL" in page, "a Windows browser can belong to someone who works in WSL"
+    # The switch drives what is drawn: this browser's shell first, the person's pick over it, and the setup from that.
+    assert "useSyncExternalStore<Shell>(neverChanges, browserShell" in page and "const shell = picked ?? here" in page
+    assert re.search(r"<Segmented[^>]*value=\{shell\}\s+onChange=\{setPicked\}", page)
+    assert re.search(r"snippetFor\(client\.id, \{[^}]*\bshell \}\)", page) and "snippetWhere(client.id, shell)" in page
+    clients = (CONNECT / "clients.ts").read_text("utf-8")
+    assert "desktop: DesktopRoute; shell: Shell }" in clients, "a page that forgets the shell doesn't compile"
     assert "shell: browserShell()" in card
     assert "snippetWhere(client, browserShell())" in card, "Home's copied setup says what Windows still needs"

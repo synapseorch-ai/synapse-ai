@@ -62,15 +62,25 @@ export const shellOf = (platform: string): Shell => (/^win/i.test(platform) ? 'w
 /** `shellOf` this browser; call it in the browser only, from a click or after mount. */
 export const browserShell = (): Shell => shellOf(navigator.platform || '');
 
-/** What a snippet is filled from. `key` empty draws the placeholder, so the shape is readable before a key exists. */
-export type SnippetInput = { url: string; key: string; desktop: DesktopRoute; shell?: Shell };
+/**
+ * What a snippet is filled from. `key` empty draws the placeholder, so the shape is readable before a key exists.
+ * `shell` is always said: left out, a Windows page would draw the `export` form under the Windows words.
+ */
+export type SnippetInput = { url: string; key: string; desktop: DesktopRoute; shell: Shell };
+
+/**
+ * The variable Codex reads its key from. Not `SYNAPSE_API_KEY`, which our own `synapse` command reads before the key
+ * it keeps: `setx` sets it for good, so removing Codex's key here would have left that command refused in every new
+ * terminal.
+ */
+const CODEX_KEY = 'SYNAPSE_MCP_KEY';
 
 export const KEY_PLACEHOLDER = 'sk-syn-…your key…';
 
 const json = (value: unknown) => JSON.stringify(value, null, 2);
 
 /** The text to paste into a client, or null when this product can't connect it (cloud's Desktop with OAuth off). */
-export function snippetFor(client: AiClientId, { url, key, desktop, shell = 'unix' }: SnippetInput): string | null {
+export function snippetFor(client: AiClientId, { url, key, desktop, shell }: SnippetInput): string | null {
     const bearer = `Bearer ${key || KEY_PLACEHOLDER}`;
     switch (client) {
         case 'claude_code':
@@ -82,8 +92,8 @@ export function snippetFor(client: AiClientId, { url, key, desktop, shell = 'uni
             return null;
         case 'codex': {
             // `setx` is a program, so PowerShell and Command Prompt both run it, and it keeps the key for later.
-            const set = shell === 'windows' ? 'setx SYNAPSE_API_KEY ' : 'export SYNAPSE_API_KEY=';
-            return `${set}"${key || KEY_PLACEHOLDER}"\ncodex mcp add synapse --url ${url} --bearer-token-env-var SYNAPSE_API_KEY`;
+            const set = shell === 'windows' ? `setx ${CODEX_KEY} ` : `export ${CODEX_KEY}=`;
+            return `${set}"${key || KEY_PLACEHOLDER}"\ncodex mcp add synapse --url ${url} --bearer-token-env-var ${CODEX_KEY}`;
         }
         case 'cursor':
             return json({ mcpServers: { synapse: { url, headers: { Authorization: bearer } } } });
@@ -95,7 +105,7 @@ export function snippetFor(client: AiClientId, { url, key, desktop, shell = 'uni
 /** Where `snippetFor`'s text goes. */
 export function snippetWhere(client: AiClientId, shell: Shell): string {
     if (client === 'codex' && shell === 'windows') {
-        return 'Run these in PowerShell or Command Prompt, then start Codex in a new terminal: Windows gives the key only to terminals opened after it is set.';
+        return 'Run these in PowerShell or Command Prompt, then start Codex in a new terminal: Windows keeps the key in your user settings and gives it only to terminals opened after this. In VS Code or Cursor, restart the editor.';
     }
     return AI_CLIENTS.find(c => c.id === client)?.where ?? '';
 }
@@ -133,7 +143,7 @@ export function signInWhere(client: AiClientId): string {
         case 'claude_code':
             return 'Run this in a terminal. Then, in Claude Code, type /mcp, pick synapse and choose Authenticate: your browser opens to sign in.';
         case 'codex':
-            return 'Run this in a terminal on this computer. Your browser opens to sign in; if it doesn’t, run codex mcp login synapse.';
+            return 'Run this in a terminal on this computer. Your browser opens to sign in; if it doesn’t, open the link Codex prints. To sign in later, run codex mcp login synapse.';
         case 'cursor':
             return 'In ~/.cursor/mcp.json, or .cursor/mcp.json inside a project. Cursor asks you to sign in, in your browser.';
         case 'vscode':
