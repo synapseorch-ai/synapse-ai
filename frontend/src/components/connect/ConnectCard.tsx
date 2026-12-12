@@ -23,8 +23,8 @@ import { useState } from 'react';
 import { AppMark, Button, CopyButton, IconButton, TextLink } from '@/components/ui';
 
 import {
-    CLAUDE_CONNECTORS, canSignIn, homeKeyName, installLink, signInSnippet, signInWhere, snippetFor, unusedHomeKeys,
-    type AiClient, type AiClientId,
+    CLAUDE_CONNECTORS, browserShell, canSignIn, hasShells, homeKeyName, installLink, signInSnippet, signInWhere, snippetFor,
+    snippetWhere, unusedHomeKeys, type AiClient, type AiClientId,
 } from './clients';
 import type { ConnectHost } from './ConnectAiTools';
 
@@ -63,17 +63,19 @@ export function ConnectCard({
                     keyMade: true,
                 });
             } else {
-                const command = snippetFor(client, { url: host.mcpUrl, key, desktop: host.desktop }) ?? '';
+                const command = snippetFor(client, { url: host.mcpUrl, key, desktop: host.desktop, shell: browserShell() }) ?? '';
                 let copied = true;
                 try {
                     await navigator.clipboard.writeText(command);
                 } catch {
                     copied = false;
                 }
+                // Windows needs one more step for a key it has just been given (F1855).
+                const how = hasShells(client) && browserShell() === 'windows'
+                    ? `${snippetWhere(client, browserShell())} In WSL, use More options instead.`
+                    : `${copied ? 'Paste it' : 'Paste this'} in a terminal and ${label} is connected.`;
                 setDone({
-                    said: copied
-                        ? `Copied. Paste it in a terminal and ${label} is connected. A key named “${homeKeyName(label)}” was made for it, shown only here.`
-                        : `Paste this in a terminal and ${label} is connected. A key named “${homeKeyName(label)}” was made for it, shown only here.`,
+                    said: `${copied ? 'Copied. ' : ''}${how} A key named “${homeKeyName(label)}” was made for it, shown only here.`,
                     text: command,
                     keyMade: true,
                 });
