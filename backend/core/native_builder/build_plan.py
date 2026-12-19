@@ -1239,6 +1239,8 @@ PRACTICE_SENT_BACK = "_practice_sent_back"
 #: the run, never shared across runs (a practice can name a column of its workspace's own Vault file), and kept here
 #: rather than in the run's state, which the planner's own check never writes. No run, nothing kept.
 _PRACTICED: dict[tuple[str, str], tuple[list[str], list[str]]] = {}
+#: The person's words saying the run's message is JSON (F1867): only then may code parse it as JSON unasked.
+_SAYS_JSON = re.compile(r"\bjson\b", re.I)
 _PRACTICED_KEPT = 64
 
 
@@ -1268,7 +1270,8 @@ async def _practised(plan: O.Plan, ws: Workspace, state: dict) -> tuple[list[str
         if key is not None and key in _PRACTICED:
             back, card = _PRACTICED[key]
             return list(back), list(card)
-        found = await practice_run.practise(docs, answers=answers, readers=readers, vault_text=_vault_shape_text)
+        found = await practice_run.practise(docs, answers=answers, readers=readers, vault_text=_vault_shape_text,
+                                            message_is_json=bool(_SAYS_JSON.search(_request_words(state))))
     except Exception as exc:  # noqa: BLE001 — a practice that breaks never stops a plan from being shown
         _log.warning("practice run not run: %s", exc, exc_info=True)
         return [], []
