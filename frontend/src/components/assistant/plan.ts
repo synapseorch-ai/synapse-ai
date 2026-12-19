@@ -843,6 +843,12 @@ export function aloneWords(tool: string): string {
     return `let ${tool} act without asking`;
 }
 
+/** What "Let all N act without asking" sends (F1864): every tool the card offered, in one press, since each press goes
+ *  round the review once and its rounds are capped. */
+export function aloneAllWords(): string {
+    return 'let all of them act without asking';
+}
+
 /**
  * Read a plan question. `null` when no step can be read, and the card then
  * shows the words as they were asked.

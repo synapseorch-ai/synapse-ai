@@ -4241,6 +4241,8 @@ _WITHOUT = re.compile(r"^\s*(?:(?:ok|okay|yes|yeah|sure|fine|alright|then|please
                       r"build\s+(?:it\s+)?without\s+(?P<what>.+?)\s*[.!]?\s*$", re.I)
 #: The card's "Let it act without asking" (`plan.ts` `aloneWords`): the person's own act, never the planner's.
 _ALONE = re.compile(r"^\s*let\s+(?P<what>.+?)\s+act\s+without\s+asking\s*[.!]?\s*$", re.I)
+#: The card's "Let all N act without asking" (`plan.ts` `aloneAllWords`, F1864): every tool it offered, in one press.
+_ALONE_ALL = re.compile(r"^(?:all(?:\s+\d+)?(?:\s+of\s+them)?|them\s+all|every\s+one(?:\s+of\s+them)?)$", re.I)
 #: The Connect card's own words when it is done (`onConnected`, both panels): "Connected X.", "Saved the H for T.",
 #: and an app's own sign-in, "Signed in to X." (SAI2's review, 8).
 #: The card's "Use a stronger model for X" (`plan.ts` `strongerWords`, F966): the person's own act.
@@ -4275,11 +4277,15 @@ async def read_plan_answer(args: dict, server_module: Any, events: list[dict]) -
         return {"outcome": "connected", "turned_on": on.group("what").lower()}
     let = _ALONE.match(answer)
     if let:
+        # One tool, several by name ("a, b and c"), or every one the card offered (F1864): each press goes round the
+        # review once, and the review's rounds are capped, so many tools are let go in one press, never one each.
         named = let.group("what").strip(" `'\"").lower()
         checked = checked_in(state)
         asks = ((checked.get("plan") or {}).get("approvals") or {}).get("asks_first") or []
-        picked = [t for t in asks if t.lower() == named and f"alone:{t}" in (checked.get("offers") or [])]
-        if picked:
+        offered = [t for t in asks if f"alone:{t}" in (checked.get("offers") or [])]
+        wanted = {n.strip(" `'\"") for n in re.split(r"\s*,\s*(?:and\s+)?|\s+and\s+", named) if n.strip(" `'\"")}
+        picked = offered if _ALONE_ALL.match(named) else [t for t in offered if t.lower() in wanted]
+        if picked and (_ALONE_ALL.match(named) or len(picked) == len(wanted)):
             return {"outcome": "alone", "alone": picked}
     up = _STRONGER.match(answer)
     if up:

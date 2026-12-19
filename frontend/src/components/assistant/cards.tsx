@@ -30,7 +30,7 @@ import { cn } from '@/lib/cn';
 
 import { ChangeRows } from './ChangeRows';
 import {
-    aloneWords, askedLead, askedWords, changeOf, detailParts, planDefinition, planFromChange, planFromPlanObject, planOf,
+    aloneAllWords, aloneWords, askedLead, askedWords, changeOf, detailParts, planDefinition, planFromChange, planFromPlanObject, planOf,
     readPlan,
     splitQuestion, featureName, strongerWords, turnOnWords, withoutWords,
     type AskedField, type Plan, type PlanStep,
@@ -389,6 +389,20 @@ export function PlanCard({
                                             Let {tool} act without asking
                                         </Button>
                                     ))}
+                                    {alone.length > 1 && (
+                                        <Button
+                                            type="button"
+                                            variant="ghost"
+                                            size="sm"
+                                            disabled={sent}
+                                            onClick={() => {
+                                                setSent(true);
+                                                onAnswer(aloneAllWords());
+                                            }}
+                                        >
+                                            Let all {alone.length} act without asking
+                                        </Button>
+                                    )}
                                 </div>
                             )}
                         </div>
