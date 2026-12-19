@@ -206,7 +206,8 @@ async def read(name: str, spec: str) -> dict:
     tools = [t for t in tools if not places_calls(t.get("url") or "", t.get("method"))]
     if not tools:
         return {**out, "problem": "its spec has no operation a build can make a tool of"}
-    return {**out, "tools": tools, "base": base, "auth": auth, "name": name}
+    return {**out, "tools": tools, "base": base, "auth": auth, "name": name,
+            "title": str((parsed.get("info") or {}).get("title") or "").strip()}
 
 
 def _status(part: O.ApiPart, tool: dict, base: str, auth: dict | None) -> O.ToolStatus:
@@ -240,6 +241,12 @@ async def api_parts(plan: O.Plan) -> tuple[list[str], dict[str, O.ToolStatus]]:
             continue
         ops = {t["name"]: t for t in got["tools"]}
         listed = ", ".join(list(ops)[:LISTED])
+        if renames := await _by_its_other_name(part.name, got, used, ops):
+            # One of this API's operations under the API's other name (F1868): a step's tool named from the spec's
+            # title or its server's host, while the part's own name makes it. The same call, so its name is the part's,
+            # rather than "no step uses it" sent back (a planner went round that until the plan was given up on).
+            _rename(plan, renames)
+            used = O.tool_names(plan)
         part.tools = [n for n in used if n in ops]
         wrong = [n for n in used if n.startswith(prefix_of(part.name) + "_") and n not in ops]
         if wrong:
@@ -249,6 +256,30 @@ async def api_parts(plan: O.Plan) -> tuple[list[str], dict[str, O.ToolStatus]]:
         for n in part.tools:
             found[n] = _status(part, ops[n], got["base"], got["auth"])
     return errors, found
+
+
+async def _by_its_other_name(name: str, got: dict, used: list[str], ops: dict) -> dict[str, str]:
+    """Each tool the plan uses that is exactly one of the API's operations named with the API's other name, its spec's
+    title or its server's host (F1868), → that operation's name under the part's own name. Nothing else is renamed: a
+    tool with any other prefix, one an operation of this API doesn't end, or one the workspace has by that name is held
+    as before."""
+    own = prefix_of(name)
+    others = {prefix_of(x) for x in (got.get("title") or "", urlsplit(got.get("base") or "").hostname or "")}
+    others -= {"", own}
+    renames: dict[str, str] = {}
+    for n in used:
+        if n in ops:
+            continue
+        for alt in others:
+            if n.startswith(alt + "_") and f"{own}_{n[len(alt) + 1:]}" in ops:
+                renames[n] = f"{own}_{n[len(alt) + 1:]}"
+                break
+    if renames:
+        from core.store.resources import load_tools
+
+        here = {t.get("name") for t in await load_tools()}
+        renames = {k: v for k, v in renames.items() if k not in here}
+    return renames
 
 
 def _segments(path: str) -> list[str]:
