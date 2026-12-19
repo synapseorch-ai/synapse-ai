@@ -1697,13 +1697,16 @@ BUILDER_TOOL_SCHEMAS = [
             "name": "import_openapi",
             "description": (
                 "Import an OpenAPI 3.x / Swagger 2.0 spec as a set of custom HTTP tools — one tool per "
-                "operation, filed under a single group. Pass the spec text (JSON or YAML). Use this "
-                "instead of hand-writing many create_http_tool calls when the user supplies a spec."
+                "operation, filed under a single group. Pass the spec text (JSON or YAML), or its https URL or "
+                "Vault path as `spec`, which is read here. Use this instead of hand-writing many create_http_tool "
+                "calls when the user supplies a spec."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "spec_text": {"type": "string", "description": "The raw OpenAPI spec, JSON or YAML"},
+                    "spec": {"type": "string", "description": (
+                        "Instead of spec_text: the spec's https URL or its Vault path, read here")},
                     "base_url": {"type": "string", "description": "Override the spec's server base URL"},
                     "name_prefix": {"type": "string", "description": "Prefix for every generated tool name, to avoid collisions"},
                     "group": {"type": "string", "description": "Group name (default: the spec's title)"},
@@ -1712,7 +1715,7 @@ BUILDER_TOOL_SCHEMAS = [
                         "method says, e.g. '{\"send_invoice\": {\"destructive\": true}}'. Tags: read_only, "
                         "destructive, idempotent, open_world. Each operation otherwise takes its method's tags.")},
                 },
-                "required": ["spec_text"],
+                "required": [],
             },
         },
     },
@@ -4006,8 +4009,20 @@ async def _dispatch(tool_name: str, args: dict, server_module: Any, events: list
         from core.routes.tools import _group_id, _parse_spec_text, _upsert_group
         from core.store.resources import save_tools
 
+        text, where = str(args.get("spec_text") or ""), str(args.get("spec") or "").strip()
+        if not text.strip() and not where:
+            return {"error": "Give the spec: its text as spec_text, or its https URL or Vault path as spec."}
+        if not text.strip():
+            # A spec given by its URL or Vault path is read here, by the build's own reader (F1863): its host
+            # checked, its size capped. A caller with no way to fetch it never writes a tool that does instead.
+            from core.native_builder.own_api import spec_text as read_spec
+
+            got, why = await read_spec(where)
+            if got is None:
+                return {"error": f"Could not read the spec: {why}"}
+            text = got
         try:
-            spec = _parse_spec_text(args.get("spec_text") or "")
+            spec = _parse_spec_text(text)
         except Exception as exc:  # HTTPException from the shared parser
             return {"error": f"Could not parse the spec: {getattr(exc, 'detail', exc)}"}
         try:

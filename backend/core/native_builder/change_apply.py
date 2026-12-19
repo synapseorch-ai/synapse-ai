@@ -356,6 +356,11 @@ def _no_effect(label: str, off: dict) -> str:
 _MADE = {"agent": ("agent", "agent"), "skill": ("skill", "skill"), "tool": ("tool", "HTTP tool"),
          "openapi": ("tool", "OpenAPI import"), "python_tool": ("tool", "Python tool")}
 _NOUNS = {"agent": "agent", "skill": "skill", "tool": "tool", "orchestration": "workflow", "schedule": "schedule"}
+#: A tool write that is the kind approved (F1863): an import's own write for an OpenAPI import, never a Python tool
+#: that fetches its spec; a write that does not say its type is taken as it is named.
+_SHAPE = {"openapi": lambda w: bool(w.get("imported")),
+          "tool": lambda w: w.get("tool_type") in (None, "http") and not w.get("imported"),
+          "python_tool": lambda w: w.get("tool_type") in (None, "python") and not w.get("imported")}
 
 
 def _plain(name: str) -> str:
@@ -410,7 +415,7 @@ async def check_made(args: dict, server_module: Any, events: list[dict]) -> dict
     kind, name = approved["target"].get("kind"), approved["target"].get("name") or ""
     saved_kind, said = _MADE.get(kind, (kind, kind))
     made = [w for w in state.get(WRITES_KEY) or [] if isinstance(w, dict) and w.get("action") == "created"]
-    mine = [w for w in made if w.get("kind") == saved_kind]
+    mine = [w for w in made if w.get("kind") == saved_kind and _SHAPE.get(kind, lambda w: True)(w)]
     as_approved = bool(mine) and (kind == "openapi" or any(_plain(w.get("name")) == _plain(name) for w in mine))
     if as_approved:
         note = ""

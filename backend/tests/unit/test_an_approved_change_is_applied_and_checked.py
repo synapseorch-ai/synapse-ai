@@ -364,6 +364,17 @@ async def test_a_name_taken_since_the_yes_is_not_made_again_under_it(client):
     ("python_tool", [{"kind": "tool", "action": "created", "id": "Weather Forecast Tool",
                       "name": "Weather Forecast Tool"}], "", "changed"),
     ("python_tool", [], 'The Python tool "Weather Forecast Tool" you approved was not made.', "set_aside"),
+    # F1863: an OpenAPI import is an import's own write, never a Python tool that fetches the spec.
+    ("openapi", [{"kind": "tool", "action": "created", "id": "grp_weather", "name": "Weather API", "imported": 3}],
+     "", "changed"),
+    ("openapi", [{"kind": "tool", "action": "created", "id": "fetch_weather_spec", "name": "fetch_weather_spec",
+                  "tool_type": "python"}],
+     'The OpenAPI import "Weather Forecast Tool" you approved was not made; made instead: the tool '
+     '"fetch_weather_spec".', "set_aside"),
+    ("tool", [{"kind": "tool", "action": "created", "id": "Weather Forecast Tool", "name": "Weather Forecast Tool",
+               "tool_type": "python"}],
+     'The HTTP tool "Weather Forecast Tool" you approved was not made; made instead: the tool '
+     '"Weather Forecast Tool".', "set_aside"),
 ])
 async def test_what_the_maker_made_is_held_to_what_was_approved(client, kind, writes, words, stage):
     """MCP2's note 5: the maker is a model calling create tools after the yes, outside the approval's digest. A code
