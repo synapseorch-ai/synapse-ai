@@ -104,6 +104,23 @@ async def test_a_new_widget_s_visitor_tools_are_none_unless_named(client, seed_a
     assert "A visitor's turn" not in card["detail"]
 
 
+async def test_all_of_its_tools_is_read_in_code_as_the_agent_s_own(seed_agent):
+    """F1866: the person's "visitors may use all of its tools" was written out by a model, with a tool the agent
+    doesn't hold, and the whole widget was refused. `all` is read in code: the agent's own tools its visitors can be
+    given, never the built-in ones every agent has (a file reader), with anything else named beside it; the card
+    still names each."""
+    await seed_agent(name="Shop desk", tools=["search_products", "create_order"])
+    _choices({"search_products": "read_only", "create_order": "open_world", "read_file": "read_only",
+              "search_faq": "read_only"})
+
+    for said in (["all"], ["All of its tools"], ["all", "search_faq"]):
+        _, [card] = await _prepare({"action": "widget_create", "name": "Shop", "agent": "Shop desk",
+                                    "visitor_tools": said})
+        want = ["create_order", "search_products", *(["search_faq"] if "search_faq" in said else [])]
+        assert card["buttons"][0]["arguments"]["visitor_tools"] == want, said
+        assert _row(card, "Visitors may use")["after"] == ", ".join(want)
+
+
 async def test_a_visitor_tool_that_acts_has_its_own_line_and_one_out_of_reach_is_refused_by_name(seed_agent):
     await seed_agent(name="Front desk")
     _choices({"search_faq": "read_only", "send_email": "open_world", "delete_ticket": "destructive"})

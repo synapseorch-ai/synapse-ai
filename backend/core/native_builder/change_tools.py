@@ -142,7 +142,7 @@ SUBMIT = {"type": "function", "function": {
         "criteria: [{name, weight, guidance}], floor} or {rubric}; eval_cases {cases: [{name, input, notes}]} or "
         "{count, steer}; eval_run and eval_cancel {golden_set}; knowledge_edit_document {find: the passage as it "
         "stands, replace: its new text} or {text: a short note's whole new text}; knowledge_settings {language, "
-        "visitor_access (opening it to visitors, on its own), budget_monthly_usd | clear_budget}; widget_create {agent, sites, visitor_tools, greeting, title, accent, theme, "
+        "visitor_access (opening it to visitors, on its own), budget_monthly_usd | clear_budget}; widget_create {agent, sites, visitor_tools (`all` when the person said all of its tools), greeting, title, accent, theme, "
         "position, launcher_label, font, header_style, launcher, daily_cap}; widget_update {the same, on}; widget_logo "
         "{path}; channel_connect {platform, agent}; channel_agents {agents, agent}; edit_steps, create "
         "and use_recording {what}; create (an HTTP tool whose address you know: target {kind: tool, name: its "
@@ -2272,6 +2272,13 @@ async def _check_change(args: dict, server_module: Any, events: list[dict]) -> d
             from core.native_builder.build_plan import _request_words, _state
 
             fields = item["fields"] = {**fields, "sites": C.sites_as_typed(fields["sites"], _request_words(_state()))}
+        if op.name in ("widget_create", "widget_update"):
+            from core.native_builder.build_plan import _request_words, _state
+
+            if _ALL_ITS_TOOLS.search(_request_words(_state()) or ""):
+                # The person's "all of its tools", from their own words (F1866): a model's list of names, which held
+                # tools the agent's visitors can't reach and refused the widget, is never what is offered.
+                fields = item["fields"] = {**fields, "visitor_tools": ["all"]}
         if op.is_act:
             try:
                 card = await _offer(op.name, C.act_arguments(op, target["id"] if target.get("id") else
@@ -2587,6 +2594,11 @@ async def _a_new_thing(base: dict, raw: dict) -> dict:
     out = {**base, "outcome": "create", "ops": [item], "review": f"- {_with_says(item['line'], item['says'])}"}
     await _card(out, stage=WAITING)
     return out
+
+
+#: A person's "all of its tools" for a widget's visitors (F1866): "may use all of its tools", "all its tools".
+_ALL_ITS_TOOLS = re.compile(r"\ball\s+(?:of\s+)?(?:its|their|the\s+(?:agent|assistant)'?s)\s+tools\b|"
+                            r"\bevery\s+tool\s+(?:it|the\s+(?:agent|assistant))\s+has\b", re.I)
 
 
 #: What a build's plan makes beside its steps: an agent and its tools (an API's, by its spec; HTTP; Python).
