@@ -130,7 +130,8 @@ SUBMIT = {"type": "function", "function": {
         "action_budget, mode: read_only | co_drive (letting it type and send: on its own)}; set_agent_code (a code "
         "agent) {repos, db_configs: [names]}; edit_agent_memory {content} and delete_agent_memory, each naming the "
         "item by its id from read_workspace agent_memory; set_tool_policy {destructive | open_world | undeclared: allow | "
-        "confirm | deny | inherit, tools: {name: decision}}; update_skill {description, body}; run_workflow "
+        "confirm | deny | inherit, tools: {name: decision}} (a tool's own rule under tools comes before its category: "
+        "to change what such a tool does, name it under tools); update_skill {description, body}; run_workflow "
         "{message}; knowledge_create {text, folder, urls, kind: the pages it is filled from, made with it}; knowledge_add_file {path}; knowledge_rename {name, text}; knowledge_add_pages {urls}; knowledge_add_note {title, text}; board_add_card {title, text}; "
         "board_update_card {status, result}; board_comment {text}; board_create {text, cards: [{title, text}], its first cards, made with it}; board_rename {name}; "
         "board_describe {text}; board_access {who, access: add | work | none}; board_card_text {title, text}; recording_approve_edit and "
@@ -2441,6 +2442,10 @@ async def _check_change(args: dict, server_module: Any, events: list[dict]) -> d
             line = await _agent_lines(op, target, live, want)
         if op.target == "memory":
             line = _memory_line(op, target, live, want)
+        if op.name == "set_tool_policy" and (kept := C.kept_own_rules(fields, (want or {}).get("tool_policy") or {})):
+            # A tool's own rule comes before its category (F1862): what the change leaves as it was is said with it.
+            item["kept_own"] = kept
+            line = f"{line}; {C.kept_own_words(kept)}"
         if op.name == "create_tool":
             made.add(target["name"])
         if op.name == "update_tool" and (used := (await _used_by(C.OPS["delete_tool"], target["id"]))[0]):
