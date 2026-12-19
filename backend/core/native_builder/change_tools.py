@@ -2119,7 +2119,9 @@ async def _check_change(args: dict, server_module: Any, events: list[dict]) -> d
     ops = C.as_planned(ops)
 
     handoffs = [o for o in ops if C.OPS.get(o.get("op", ""), C.OPS["create"]).kind == "handoff"]
-    goes_on_its_own = (len(ops) == 1 and ops[0].get("op") == "create") or (handoffs and len(handoffs) == len(ops)) or any(
+    one_build = _one_build(ops)
+    goes_on_its_own = one_build or (len(ops) == 1 and ops[0].get("op") == "create") or (
+        handoffs and len(handoffs) == len(ops)) or any(
         o.get("op") == "create" and (o.get("target") or {}).get("kind") in C.BUILDS for o in ops)
     if goes_on_its_own:
         # A new thing, a build or a hand-over leaves before the check below, which refuses a key op by op: one that
@@ -2129,6 +2131,8 @@ async def _check_change(args: dict, server_module: Any, events: list[dict]) -> d
                 return {**base, "outcome": "said", "say": login}
             if await _carries_a_key(dict(o.get("fields") or {}), o.get("says") or ""):
                 return {**base, "outcome": "said", "say": KEY_REFUSAL}
+    if one_build:
+        return _to_a_new_workflow(base, ops)
     if len(handoffs) > 1 and len(handoffs) == len(ops):
         # Each goes on as its own route for the rest of the run, so only one can be taken: say them, rather than
         # take the first and drop the rest (the branch review's finding 14).
@@ -2583,6 +2587,25 @@ async def _a_new_thing(base: dict, raw: dict) -> dict:
     out = {**base, "outcome": "create", "ops": [item], "review": f"- {_with_says(item['line'], item['says'])}"}
     await _card(out, stage=WAITING)
     return out
+
+
+#: What a build's plan makes beside its steps: an agent and its tools (an API's, by its spec; HTTP; Python).
+_A_BUILD_MAKES = frozenset({"agent", "tool", "openapi", "python_tool"})
+
+
+def _one_build(ops: list[dict]) -> bool:
+    """New things a build makes, two or more of them or one with ops aimed at it, are one request for the build route
+    (F1865): "a shop assistant that uses our API" came here as an OpenAPI import, a new agent and that agent's tool
+    policy, and op by op each new thing was refused as a request of its own and the policy as aimed at no agent. The
+    build plans them on one card, the import's tools and the agent that uses them. Only with a new agent among them:
+    a skill, tools with no agent, or a new thing beside ops on what is already here are checked here as before."""
+    creates = [o for o in ops if o.get("op") == "create"]
+    kinds = [(o.get("target") or {}).get("kind") for o in creates]
+    if "agent" not in kinds or any(k not in _A_BUILD_MAKES for k in kinds):
+        return False
+    made = {_text((o.get("target") or {}).get("name")).lower() for o in creates} - {""}
+    aimed = [o for o in ops if o.get("op") != "create" and _text((o.get("target") or {}).get("name")).lower() in made]
+    return len(creates) > 1 or bool(aimed)
 
 
 #: A recording's request said where none is (F1231): recording is a person's, in the app.
