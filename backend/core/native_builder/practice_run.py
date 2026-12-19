@@ -20,7 +20,9 @@ Here the plan runs once, with no model, no tool, no network and nothing stored:
 
 What it finds is only a read of what a made-up value lacks: a key or field not there, a list that is not one, a value
 of the wrong type to read into. A failure that depends on the value itself (a made-up 0 divided by, a date parsed out
-of made-up text) says nothing, as made-up values can't stand in for real ones. A finding about a value an MCP server's
+of made-up text) says nothing, as made-up values can't stand in for real ones. Parsing the run's own message as JSON
+is not one (F1867): a run starts with its message in words, so that is a guess at its shape unless the person said
+the message is JSON, and it goes back. A finding about a value an MCP server's
 declaration made is a note, as that declaration may be wrong (F1620's rule).
 """
 from __future__ import annotations
@@ -50,6 +52,14 @@ MAX_VISITS = 2
 FILE_ROWS = 200
 FILE_BYTES = 256 * 1024
 
+#: A JSON parse that failed, as a Transform prints it (F1867).
+_JSON_ERROR = re.compile(r"^(?:json\.decoder\.)?JSONDecodeError: ")
+#: The run's own message, as a step's code reads it.
+_MESSAGE_KEYS = frozenset({"user_input", "user_query"})
+#: What goes back when code parses the run's message as JSON nobody said it is (F1867).
+MESSAGE_NOT_JSON = ("its code parses the run's message as JSON, but a run starts with its message in words: read the "
+                    "facts in it with a model step that answers them as `output_fields`, unless the person said the "
+                    "message is JSON")
 #: What a read of a value that lacks something raises, by the last line of the traceback a Transform prints.
 _SHAPE_ERRORS = re.compile(
     r"^(AttributeError|KeyError|IndexError): |"
@@ -296,10 +306,11 @@ class _Stop(Exception):
 
 
 class _Run:
-    def __init__(self, plans: list[_Plan], follow: bool = False):
+    def __init__(self, plans: list[_Plan], follow: bool = False, message_is_json: bool = False):
         self.plans = plans
         self.out = Practice()
         self.follow = follow
+        self.message_is_json = message_is_json
         self._code_cache: dict[str, CodeRun | None] = {}
 
     def _judged(self, plan: _Plan, step: Any) -> bool:
@@ -559,6 +570,10 @@ class _Run:
             if _SHAPE_ERRORS.search(raised):
                 self._find(plan, step, f"its code stopped on made-up answers: {said or raised}", way,
                            named & set(way.state))
+            elif _JSON_ERROR.search(raised) and named & _MESSAGE_KEYS and not self.message_is_json:
+                # A run starts with its message in words (F1867): parsing it as JSON is a guess at its shape, not a
+                # value, unless the person said it is JSON. Refund review's first step did, and its first run stopped.
+                self._find(plan, step, MESSAGE_NOT_JSON, way, named & _MESSAGE_KEYS)
             else:
                 _log.debug("practice: %s failed on a value, not a read: %s", step.id, raised)
             self._write(plan, step, way, UNKNOWN, typed=False)
@@ -668,7 +683,7 @@ def made_up_inputs(orch: Any) -> dict[str, Any]:
 
 async def practise(docs: list[dict], *, answers: dict[str, dict], readers: set[str] | None = None,
                    vault_text: Callable[[str], Awaitable[str | None]] | None = None,
-                   follow: bool = False) -> Practice:
+                   follow: bool = False, message_is_json: bool = False) -> Practice:
     """Run each workflow document once on made-up answers (`docs`: the plan as it compiles, the outer one first).
     `answers`: what each tool here declares it answers (`step_answers.tool_answers`). `readers`: the steps the plan
     writes, the only ones a finding names (None: all). `follow`: one way only, as a run goes, each way's last state
@@ -686,7 +701,7 @@ async def practise(docs: list[dict], *, answers: dict[str, dict], readers: set[s
             _log.debug("practice: workflow not read: %s", exc)
             continue
         plans.append(_Plan(orch, {s.id: s for s in orch.steps}, readers, answers, vault_text or none))
-    run = _Run(plans, follow=follow)
+    run = _Run(plans, follow=follow, message_is_json=message_is_json)
     for plan in plans:
         entry = plan.orch.entry_step_id or (plan.orch.steps[0].id if plan.orch.steps else None)
         way = _Way(made_up_inputs(plan.orch), set(), set(), {}, {})

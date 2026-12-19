@@ -524,6 +524,51 @@ async def test_only_the_person_lets_a_tool_act_without_asking(client):
     assert moved["plan"]["approvals"] == {"asks_first": [], "acts_without_asking": ["post_update"]}
 
 
+async def test_one_press_lets_every_offered_tool_act_without_asking(client):
+    """Each press on the card goes round the review once, and the review's rounds are capped, so a plan with many tools
+    asking first ended in "we went back and forth" after three presses (F1864). The card's "Let all N act without
+    asking" lets every tool it offered go in one press, and the answer reads several by name; a name it didn't offer
+    is never let go, and the whole answer goes back to the planner."""
+    from core.store.resources import save_tool
+
+    for name in ("post_update", "send_note"):
+        await save_tool({"name": name, "description": "Posts outside.", "tool_type": "http", "method": "POST",
+                         "url": f"https://api.example.com/{name}", "headers": {},
+                         "inputSchema": {"type": "object", "properties": {}}})
+    run = await _run()
+    ask = {"id": "ok", "type": "human", "name": "Approve", "does": "x", "prompt": "Post it?"}
+    post = {"id": "post", "type": "tool", "name": "Post", "does": "x", "tool": "post_update"}
+    note = {"id": "note", "type": "tool", "name": "Note", "does": "x", "tool": "send_note"}
+    draft = {"finish": "submit_plan", **_plan(CHECK, ask, post, note), "acts_without_asking": ["post_update", "send_note"]}
+    out, _ = await _check(run, draft)
+    assert {"alone:post_update", "alone:send_note"} <= set(out["offers"]), out["offers"]
+    for said, alone in (("let all of them act without asking", ["post_update", "send_note"]),
+                        ("Let all 2 act without asking.", ["post_update", "send_note"]),
+                        ("let send_note and post_update act without asking", ["post_update", "send_note"]),
+                        ("let `post_update`, send_note act without asking", ["post_update", "send_note"]),
+                        ("let send_note act without asking", ["send_note"])):
+        run.shared_state["review_feedback"] = {"feedback": said}
+        answer, _ = await _call("read_plan_answer", {}, run)
+        assert answer == {"outcome": "alone", "alone": alone}, said
+    run.shared_state["review_feedback"] = {"feedback": "let post_update and delete_all act without asking"}
+    assert (await _call("read_plan_answer", {}, run))[0]["outcome"] == "revise"
+    run.shared_state["review_feedback"] = {"feedback": "let all of them act without asking"}
+    run.shared_state[build_plan.ANSWER_KEY] = (await _call("read_plan_answer", {}, run))[0]
+    moved, _ = await _check(run, draft)
+    assert moved["plan"]["approvals"]["asks_first"] == []
+    assert sorted(moved["plan"]["approvals"]["acts_without_asking"]) == ["post_update", "send_note"]
+
+
+def test_the_cards_let_all_words_are_what_the_answer_reads():
+    import re
+    from pathlib import Path
+
+    plan_ts = (Path(__file__).resolve().parents[3] / "frontend/src/components/assistant/plan.ts").read_text()
+    words = re.search(r"export function aloneAllWords\(\): string \{\s*return '([^']+)';", plan_ts)
+    got = words and build_plan._ALONE.match(words.group(1))
+    assert got and build_plan._ALONE_ALL.match(got.group("what"))
+
+
 def test_the_cards_let_it_act_words_are_what_the_answer_reads():
     import re
     from pathlib import Path

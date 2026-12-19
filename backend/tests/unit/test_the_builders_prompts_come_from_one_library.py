@@ -241,7 +241,9 @@ from core.native_builder import prompt_lint, seed
 #: marks, no Subject: or To: line in it; a subject or an address the send needs is a field of its own), and the
 #: human bullet shows the text that goes out only as a textarea field's `default`, short values in its prompt or
 #: a field, 231d9c8e… (on F1754's 2ecce51d).
-BUNDLE_SHA256 = "231d9c8eee588980c63a27032d9228673240fcb71bc52e0a3d0a19685ddc05c4"
+#: F1863: the maker's prompt says `import_openapi` reads a spec by its URL or Vault path itself, and that a spec it
+#: can't read is a `cannot`, never a tool that fetches it, 8aaba724… (on F1828's 231d9c8e).
+BUNDLE_SHA256 = "8aaba724ea32ad0b8ee37aa8a9a65622512f34d8d3a1daf8ca99f748990ec7e7"
 
 
 def _sha(definitions) -> str:

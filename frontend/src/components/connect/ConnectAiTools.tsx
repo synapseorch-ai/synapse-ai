@@ -14,13 +14,14 @@
  */
 
 import { Check } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 
-import { AppMark, Button, Checkbox, CopyButton, ErrorNote, Field, Input, TextLink } from '@/components/ui';
+import { AppMark, Button, Checkbox, CopyButton, ErrorNote, Field, Input, Segmented, TextLink } from '@/components/ui';
 import { cn } from '@/lib/cn';
 
 import {
-    AI_CLIENTS, WHAT_TO_ASK, canSignIn, needsKey, signInSnippet, signInWhere, snippetFor, type AiClientId, type DesktopRoute,
+    AI_CLIENTS, WHAT_TO_ASK, browserShell, canSignIn, hasShells, needsKey, signInSnippet, signInWhere, snippetFor,
+    snippetWhere, type AiClientId, type DesktopRoute, type Shell,
 } from './clients';
 
 export type ConnectHost = {
@@ -60,6 +61,9 @@ export type ConnectHost = {
 const POLL_MS = 4000;
 const POLL_FOR_MS = 15 * 60_000;
 
+/** A browser's platform doesn't change while a page is open, so there is nothing to subscribe to. */
+const neverChanges = () => () => {};
+
 export function ConnectAiTools({ host }: { host: ConnectHost }) {
     const clients = useMemo(
         () => AI_CLIENTS.filter(c => c.id !== 'claude_desktop' || host.desktop !== 'unavailable'),
@@ -78,9 +82,13 @@ export function ConnectAiTools({ host }: { host: ConnectHost }) {
     const [canBuild, setCanBuild] = useState(false);
     const [problem, setProblem] = useState('');
     const key = made?.key ?? pasted.trim();
+    // This computer's shell until the person picks one; the server can't know it, so its render shows the first.
+    const here = useSyncExternalStore<Shell>(neverChanges, browserShell, () => 'unix');
+    const [picked, setPicked] = useState<Shell | null>(null);
+    const shell = picked ?? here;
     const snippet = signsIn
         ? signInSnippet(client.id, host.mcpUrl)
-        : snippetFor(client.id, { url: host.mcpUrl, key, desktop: host.desktop });
+        : snippetFor(client.id, { url: host.mcpUrl, key, desktop: host.desktop, shell });
 
     async function makeKey() {
         if (!host.makeKey) return;
@@ -186,7 +194,15 @@ export function ConnectAiTools({ host }: { host: ConnectHost }) {
                     </>
                 ) : snippet ? (
                     <>
-                        <p className="text-sm text-text-muted">{signsIn ? signInWhere(client.id) : client.where}</p>
+                        {!signsIn && hasShells(client.id) && (
+                            <Segmented
+                                label="Your terminal"
+                                value={shell}
+                                onChange={setPicked}
+                                options={[{ value: 'unix', label: 'macOS, Linux, WSL' }, { value: 'windows', label: 'Windows' }]}
+                            />
+                        )}
+                        <p className="text-sm text-text-muted">{signsIn ? signInWhere(client.id) : snippetWhere(client.id, shell)}</p>
                         <Snippet text={snippet} />
                         {signsIn && (
                             <p className="text-xs text-text-faint">

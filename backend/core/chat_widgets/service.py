@@ -182,6 +182,34 @@ async def visitor_tool_choices(agent_id: str) -> list[dict]:
     return [found[n] for n in sorted(found)]
 
 
+#: The words that give visitors every tool the agent has of its own (F1866), as a card's `visitor_tools` names them.
+ALL_WORDS = frozenset({"all", "all of its tools", "all its tools", "every tool", "all of them"})
+
+
+async def _own_tools(agent_id: str) -> set[str]:
+    """The tools an agent was given (F1866): its own `tools`, and for an orchestrator agent each Tool step's tool and
+    each Agent step's agent's own, three levels down as the engine nests. Never the built-in tools that come with
+    every agent."""
+    from core.scale.context import resolve_agent, resolve_orchestration
+
+    out: set[str] = set()
+
+    async def walk(node: dict | None, depth: int) -> None:
+        if not node:
+            return
+        out.update(str(t) for t in node.get("tools") or [] if isinstance(t, str))
+        if node.get("type") == "orchestrator" and depth < 3:
+            orch = await resolve_orchestration(node.get("orchestration_id") or "")
+            for step in (orch or {}).get("steps") or []:
+                if step.get("type") == "tool" and step.get("forced_tool"):
+                    out.add(str(step["forced_tool"]))
+                elif step.get("type") == "agent" and step.get("agent_id"):
+                    await walk(await resolve_agent(step["agent_id"]), depth + 1)
+
+    await walk(await resolve_agent(agent_id) if agent_id else None, 0)
+    return out
+
+
 def _named(name: str):
     """A tool known only by name — it declares nothing, so it reads `undeclared`."""
     from core.tools import VirtualTool
@@ -236,6 +264,15 @@ async def reachable_visitor_tools(agent_id: str, names: list[str], choices: list
     choices = choices if choices is not None else await visitor_tool_choices(agent_id)
     known = {c["name"]: c for c in choices}
     asked = [n.strip() for n in names or [] if isinstance(n, str) and n.strip()]
+    if any(n.casefold() in ALL_WORDS for n in asked):
+        # The person's "all of its tools" (F1866), read here rather than written out by a model (which named a tool the
+        # agent doesn't hold, and the whole widget was refused): the agent's own tools its visitors can be given,
+        # never the built-in tools every agent has (the file readers), with the rest of what was named.
+        own = await _own_tools(agent_id)
+        from core.knowledge.agent_contract import READ_TOOL, SEARCH_TOOL
+
+        mine = [n for n in sorted(known) if n in own or n in (SEARCH_TOOL, READ_TOOL)]
+        asked = list(dict.fromkeys([*mine, *(n for n in asked if n.casefold() not in ALL_WORDS)]))
     never = [n for n in asked if n in _visitor.NEVER_FOR_VISITORS]
     if never:
         one = len(never) == 1

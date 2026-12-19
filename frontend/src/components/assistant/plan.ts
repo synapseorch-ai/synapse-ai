@@ -400,6 +400,8 @@ export interface ChangeOpView {
     before?: Record<string, unknown> | null;
     /** What it changes, field by field, as the check said it (`rows.py`; a settings change's, F1264). */
     rows?: ChangeRow[];
+    /** A policy change's tools whose own rule stays ahead of it, name → allow | confirm | deny (F1862). */
+    kept_own?: Record<string, string>;
 }
 
 const list = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : []);
@@ -467,6 +469,13 @@ export function valueWords(o: ChangeOpView): string | null {
             const parts = Object.entries(now)
                 .filter(([key, rule]) => before[key] !== rule && POLICY[rule])
                 .map(([key, rule]) => POLICY[rule](key.startsWith('tool:') ? key.slice(5) : (POLICY_SCOPE[key] ?? key)));
+            // A tool's own rule comes before its category (F1862): the tools it leaves as they were are said with it.
+            const kept = Object.entries(o.kept_own ?? {});
+            const stays = ['confirm', 'deny', 'allow'].flatMap((rule) => {
+                const names = kept.filter(([, r]) => r === rule).map(([name]) => name);
+                return names.length ? [`still ${POLICY[rule](names.join(', '))}`] : [];
+            });
+            if (stays.length) parts.push(`${stays.join('; ')} (each tool's own rule comes first)`);
             return parts.length ? sentence(parts) : null;
         }
         case 'update_workflow': {
@@ -832,6 +841,12 @@ export function strongerWords(agent: string): string {
 /** What "Let it act without asking" sends: the person's own move of a tool out of "asks you first" (BWA1, decision 4). */
 export function aloneWords(tool: string): string {
     return `let ${tool} act without asking`;
+}
+
+/** What "Let all N act without asking" sends (F1864): every tool the card offered, in one press, since each press goes
+ *  round the review once and its rounds are capped. */
+export function aloneAllWords(): string {
+    return 'let all of them act without asking';
 }
 
 /**

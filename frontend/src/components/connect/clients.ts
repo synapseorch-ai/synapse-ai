@@ -48,25 +48,53 @@ export const AI_CLIENTS: AiClient[] = [
     { id: 'vscode', label: 'VS Code', logo: 'vscode', where: 'In .vscode/mcp.json inside a project, then press Start above the entry.', kind: 'json' },
 ];
 
-/** What a snippet is filled from. `key` empty draws the placeholder, so the shape is readable before a key exists. */
-export type SnippetInput = { url: string; key: string; desktop: DesktopRoute };
+/**
+ * The terminal a setup is pasted into (F1855). `windows` is PowerShell or Command Prompt; `unix` is every other
+ * shell, WSL included. Only a setup that sets a variable differs between them: Codex's with a key.
+ */
+export type Shell = 'unix' | 'windows';
+
+export const hasShells = (client: AiClientId) => client === 'codex';
+
+/** The shell to offer first, from `navigator.platform`. */
+export const shellOf = (platform: string): Shell => (/^win/i.test(platform) ? 'windows' : 'unix');
+
+/** `shellOf` this browser; call it in the browser only, from a click or after mount. */
+export const browserShell = (): Shell => shellOf(navigator.platform || '');
+
+/**
+ * What a snippet is filled from. `key` empty draws the placeholder, so the shape is readable before a key exists.
+ * `shell` is always said: left out, a Windows page would draw the `export` form under the Windows words.
+ */
+export type SnippetInput = { url: string; key: string; desktop: DesktopRoute; shell: Shell };
+
+/**
+ * The variable Codex reads its key from. Not `SYNAPSE_API_KEY`, which our own `synapse` command reads before the key
+ * it keeps: `setx` sets it for good, so removing Codex's key here would have left that command refused in every new
+ * terminal.
+ */
+const CODEX_KEY = 'SYNAPSE_MCP_KEY';
 
 export const KEY_PLACEHOLDER = 'sk-syn-…your key…';
 
 const json = (value: unknown) => JSON.stringify(value, null, 2);
 
 /** The text to paste into a client, or null when this product can't connect it (cloud's Desktop with OAuth off). */
-export function snippetFor(client: AiClientId, { url, key, desktop }: SnippetInput): string | null {
+export function snippetFor(client: AiClientId, { url, key, desktop, shell }: SnippetInput): string | null {
     const bearer = `Bearer ${key || KEY_PLACEHOLDER}`;
     switch (client) {
         case 'claude_code':
-            return `claude mcp add --transport http synapse ${url} \\\n  --header "Authorization: ${bearer}"`;
+            // One line: PowerShell and Command Prompt don't join lines at a backslash (F1855).
+            return `claude mcp add --transport http synapse ${url} --header "Authorization: ${bearer}"`;
         case 'claude_desktop':
             // Desktop starts local servers from its config; a remote one is a connector it signs in to.
             if (desktop === 'stdio') return json({ mcpServers: { synapse: { command: 'synapse', args: ['mcp'] } } });
             return null;
-        case 'codex':
-            return `export SYNAPSE_API_KEY="${key || KEY_PLACEHOLDER}"\ncodex mcp add synapse --url ${url} --bearer-token-env-var SYNAPSE_API_KEY`;
+        case 'codex': {
+            // `setx` is a program, so PowerShell and Command Prompt both run it, and it keeps the key for later.
+            const set = shell === 'windows' ? `setx ${CODEX_KEY} ` : `export ${CODEX_KEY}=`;
+            return `${set}"${key || KEY_PLACEHOLDER}"\ncodex mcp add synapse --url ${url} --bearer-token-env-var ${CODEX_KEY}`;
+        }
         case 'cursor':
             return json({ mcpServers: { synapse: { url, headers: { Authorization: bearer } } } });
         case 'vscode':
@@ -74,9 +102,17 @@ export function snippetFor(client: AiClientId, { url, key, desktop }: SnippetInp
     }
 }
 
+/** Where `snippetFor`'s text goes. */
+export function snippetWhere(client: AiClientId, shell: Shell): string {
+    if (client === 'codex' && shell === 'windows') {
+        return 'Run these in PowerShell or Command Prompt, then start Codex in a new terminal: Windows keeps the key in your user settings and gives it only to terminals opened after this. In VS Code or Cursor, restart the editor.';
+    }
+    return AI_CLIENTS.find(c => c.id === client)?.where ?? '';
+}
+
 /**
  * The tools that sign in to a remote MCP server with OAuth from its address alone (F1178; each one's own docs,
- * 2026-10-29): Claude Code (`/mcp` → Authenticate), Codex (`codex mcp login`), Cursor and VS Code (a url-only entry).
+ * 2026-10-29): Claude Code (`/mcp` → Authenticate), Codex (`codex mcp add`), Cursor and VS Code (a url-only entry).
  * Each registers itself with the product's OAuth server (dynamic registration or a metadata document) and calls back
  * on loopback or https, which D127's redirect rule already admits. Claude's app signs in by its own connectors page.
  */
@@ -90,7 +126,8 @@ export function signInSnippet(client: AiClientId, url: string): string | null {
         case 'claude_code':
             return `claude mcp add --transport http synapse ${url}`;
         case 'codex':
-            return `codex mcp add synapse --url ${url}\ncodex mcp login synapse`;
+            // `add` signs in by itself when the server has OAuth; `login` after it would ask a second time (F1854).
+            return `codex mcp add synapse --url ${url}`;
         case 'cursor':
             return json({ mcpServers: { synapse: { url } } });
         case 'vscode':
@@ -106,7 +143,7 @@ export function signInWhere(client: AiClientId): string {
         case 'claude_code':
             return 'Run this in a terminal. Then, in Claude Code, type /mcp, pick synapse and choose Authenticate: your browser opens to sign in.';
         case 'codex':
-            return 'Run these in a terminal. The second opens your browser to sign in.';
+            return 'Run this in a terminal on this computer. Your browser opens to sign in; if it doesn’t, open the link Codex prints. To sign in later, run codex mcp login synapse.';
         case 'cursor':
             return 'In ~/.cursor/mcp.json, or .cursor/mcp.json inside a project. Cursor asks you to sign in, in your browser.';
         case 'vscode':

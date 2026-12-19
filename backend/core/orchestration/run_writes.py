@@ -46,6 +46,12 @@ def record(state: dict, event: dict) -> None:
     if event.get("reason"):
         # Room for a rollback's three validation issues (F867).
         entry["reason"] = str(event["reason"])[:600]
+    if entry["kind"] == "tool" and resource:
+        # What kind of tool it is (F1863): an import's one event names its tools; a single tool says its type.
+        if isinstance(resource.get("names"), list):
+            entry["imported"] = len(resource["names"])
+        elif resource.get("tool_type"):
+            entry["tool_type"] = str(resource["tool_type"])
     if entry["kind"] == "schedule" and resource:
         entry["enabled"] = bool(resource.get("enabled"))
         if resource.get("cron_expression"):

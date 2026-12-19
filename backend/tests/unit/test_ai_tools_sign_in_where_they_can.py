@@ -38,7 +38,7 @@ def test_a_sign_in_snippet_holds_no_key():
     for leak in ("Authorization", "Bearer", "KEY_PLACEHOLDER", "--header", "bearer-token", "headers"):
         assert leak not in body, f"a sign-in snippet carries {leak!r}"
     assert "claude mcp add --transport http synapse ${url}" in body
-    assert "codex mcp add synapse --url ${url}" in body and "codex mcp login synapse" in body
+    assert "codex mcp add synapse --url ${url}`" in body, "Codex's `add` signs in by itself (F1854)"
     assert "mcpServers: { synapse: { url } }" in body
     assert "servers: { synapse: { type: 'http', url } }" in body
 

@@ -130,7 +130,8 @@ SUBMIT = {"type": "function", "function": {
         "action_budget, mode: read_only | co_drive (letting it type and send: on its own)}; set_agent_code (a code "
         "agent) {repos, db_configs: [names]}; edit_agent_memory {content} and delete_agent_memory, each naming the "
         "item by its id from read_workspace agent_memory; set_tool_policy {destructive | open_world | undeclared: allow | "
-        "confirm | deny | inherit, tools: {name: decision}}; update_skill {description, body}; run_workflow "
+        "confirm | deny | inherit, tools: {name: decision}} (a tool's own rule under tools comes before its category: "
+        "to change what such a tool does, name it under tools); update_skill {description, body}; run_workflow "
         "{message}; knowledge_create {text, folder, urls, kind: the pages it is filled from, made with it}; knowledge_add_file {path}; knowledge_rename {name, text}; knowledge_add_pages {urls}; knowledge_add_note {title, text}; board_add_card {title, text}; "
         "board_update_card {status, result}; board_comment {text}; board_create {text, cards: [{title, text}], its first cards, made with it}; board_rename {name}; "
         "board_describe {text}; board_access {who, access: add | work | none}; board_card_text {title, text}; recording_approve_edit and "
@@ -141,7 +142,7 @@ SUBMIT = {"type": "function", "function": {
         "criteria: [{name, weight, guidance}], floor} or {rubric}; eval_cases {cases: [{name, input, notes}]} or "
         "{count, steer}; eval_run and eval_cancel {golden_set}; knowledge_edit_document {find: the passage as it "
         "stands, replace: its new text} or {text: a short note's whole new text}; knowledge_settings {language, "
-        "visitor_access (opening it to visitors, on its own), budget_monthly_usd | clear_budget}; widget_create {agent, sites, visitor_tools, greeting, title, accent, theme, "
+        "visitor_access (opening it to visitors, on its own), budget_monthly_usd | clear_budget}; widget_create {agent, sites, visitor_tools (`all` when the person said all of its tools), greeting, title, accent, theme, "
         "position, launcher_label, font, header_style, launcher, daily_cap}; widget_update {the same, on}; widget_logo "
         "{path}; channel_connect {platform, agent}; channel_agents {agents, agent}; edit_steps, create "
         "and use_recording {what}; create (an HTTP tool whose address you know: target {kind: tool, name: its "
@@ -2118,7 +2119,9 @@ async def _check_change(args: dict, server_module: Any, events: list[dict]) -> d
     ops = C.as_planned(ops)
 
     handoffs = [o for o in ops if C.OPS.get(o.get("op", ""), C.OPS["create"]).kind == "handoff"]
-    goes_on_its_own = (len(ops) == 1 and ops[0].get("op") == "create") or (handoffs and len(handoffs) == len(ops)) or any(
+    one_build = _one_build(ops)
+    goes_on_its_own = one_build or (len(ops) == 1 and ops[0].get("op") == "create") or (
+        handoffs and len(handoffs) == len(ops)) or any(
         o.get("op") == "create" and (o.get("target") or {}).get("kind") in C.BUILDS for o in ops)
     if goes_on_its_own:
         # A new thing, a build or a hand-over leaves before the check below, which refuses a key op by op: one that
@@ -2128,6 +2131,8 @@ async def _check_change(args: dict, server_module: Any, events: list[dict]) -> d
                 return {**base, "outcome": "said", "say": login}
             if await _carries_a_key(dict(o.get("fields") or {}), o.get("says") or ""):
                 return {**base, "outcome": "said", "say": KEY_REFUSAL}
+    if one_build:
+        return _to_a_new_workflow(base, ops)
     if len(handoffs) > 1 and len(handoffs) == len(ops):
         # Each goes on as its own route for the rest of the run, so only one can be taken: say them, rather than
         # take the first and drop the rest (the branch review's finding 14).
@@ -2267,6 +2272,13 @@ async def _check_change(args: dict, server_module: Any, events: list[dict]) -> d
             from core.native_builder.build_plan import _request_words, _state
 
             fields = item["fields"] = {**fields, "sites": C.sites_as_typed(fields["sites"], _request_words(_state()))}
+        if op.name in ("widget_create", "widget_update"):
+            from core.native_builder.build_plan import _request_words, _state
+
+            if _ALL_ITS_TOOLS.search(_request_words(_state()) or ""):
+                # The person's "all of its tools", from their own words (F1866): a model's list of names, which held
+                # tools the agent's visitors can't reach and refused the widget, is never what is offered.
+                fields = item["fields"] = {**fields, "visitor_tools": ["all"]}
         if op.is_act:
             try:
                 card = await _offer(op.name, C.act_arguments(op, target["id"] if target.get("id") else
@@ -2441,6 +2453,10 @@ async def _check_change(args: dict, server_module: Any, events: list[dict]) -> d
             line = await _agent_lines(op, target, live, want)
         if op.target == "memory":
             line = _memory_line(op, target, live, want)
+        if op.name == "set_tool_policy" and (kept := C.kept_own_rules(fields, (want or {}).get("tool_policy") or {})):
+            # A tool's own rule comes before its category (F1862): what the change leaves as it was is said with it.
+            item["kept_own"] = kept
+            line = f"{line}; {C.kept_own_words(kept)}"
         if op.name == "create_tool":
             made.add(target["name"])
         if op.name == "update_tool" and (used := (await _used_by(C.OPS["delete_tool"], target["id"]))[0]):
@@ -2578,6 +2594,30 @@ async def _a_new_thing(base: dict, raw: dict) -> dict:
     out = {**base, "outcome": "create", "ops": [item], "review": f"- {_with_says(item['line'], item['says'])}"}
     await _card(out, stage=WAITING)
     return out
+
+
+#: A person's "all of its tools" for a widget's visitors (F1866): "may use all of its tools", "all its tools".
+_ALL_ITS_TOOLS = re.compile(r"\ball\s+(?:of\s+)?(?:its|their|the\s+(?:agent|assistant)'?s)\s+tools\b|"
+                            r"\bevery\s+tool\s+(?:it|the\s+(?:agent|assistant))\s+has\b", re.I)
+
+
+#: What a build's plan makes beside its steps: an agent and its tools (an API's, by its spec; HTTP; Python).
+_A_BUILD_MAKES = frozenset({"agent", "tool", "openapi", "python_tool"})
+
+
+def _one_build(ops: list[dict]) -> bool:
+    """New things a build makes, two or more of them or one with ops aimed at it, are one request for the build route
+    (F1865): "a shop assistant that uses our API" came here as an OpenAPI import, a new agent and that agent's tool
+    policy, and op by op each new thing was refused as a request of its own and the policy as aimed at no agent. The
+    build plans them on one card, the import's tools and the agent that uses them. Only with a new agent among them:
+    a skill, tools with no agent, or a new thing beside ops on what is already here are checked here as before."""
+    creates = [o for o in ops if o.get("op") == "create"]
+    kinds = [(o.get("target") or {}).get("kind") for o in creates]
+    if "agent" not in kinds or any(k not in _A_BUILD_MAKES for k in kinds):
+        return False
+    made = {_text((o.get("target") or {}).get("name")).lower() for o in creates} - {""}
+    aimed = [o for o in ops if o.get("op") != "create" and _text((o.get("target") or {}).get("name")).lower() in made]
+    return len(creates) > 1 or bool(aimed)
 
 
 #: A recording's request said where none is (F1231): recording is a person's, in the app.

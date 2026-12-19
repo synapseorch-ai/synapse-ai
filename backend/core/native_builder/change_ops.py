@@ -752,6 +752,39 @@ def _policy(live: dict[str, Any], fields: dict[str, Any]) -> dict[str, Any]:
     return policy
 
 
+#: A tool's own rule as what it decides for a call that acts: `check` asks, its visitor twin refuses (F1679).
+_OWN_RULE = {"allow": "allow", "confirm": "confirm", "deny": "deny", "check": "confirm", "check_deny": "deny"}
+
+
+def kept_own_rules(fields: dict[str, Any], policy: dict[str, Any]) -> dict[str, str]:
+    """The tools whose own rule stays ahead of the categories a policy change sets (F1862), name → allow | confirm |
+    deny. `tool_policy.decide` reads a tool's own `tool:<name>` rule before its category, so "destructive: allow"
+    leaves a tool whose own rule is "confirm" asking first, and "destructive: confirm" leaves one whose own rule is
+    "allow" acting without asking: the card says each, so it never reads as covering every tool. A rule the change
+    names itself, or one that decides what every category it sets decides, changes nothing it says, and is left out."""
+    set_to = {fields[k] for k in POLICY_CATEGORIES if k in fields}
+    if not set_to:
+        return {}
+    named = set(fields.get("tools") or {})
+    out: dict[str, str] = {}
+    for key, rule in policy.items():
+        name = key[len("tool:"):] if isinstance(key, str) and key.startswith("tool:") else ""
+        decides = _OWN_RULE.get(rule) if isinstance(rule, str) else None
+        if name and decides and name not in named and set_to != {decides}:
+            out[name] = decides
+    return dict(sorted(out.items()))
+
+
+def kept_own_words(kept: dict[str, str]) -> str:
+    """`kept_own_rules` in the review's words: "still asks first before `a`, `b` (each tool's own rule comes
+    first)"."""
+    said = {"confirm": "still asks first before {}", "deny": "still never uses {}",
+            "allow": "still uses {} without asking"}
+    parts = [said[rule].format(", ".join(f"`{n}`" for n, r in kept.items() if r == rule))
+             for rule in ("confirm", "deny", "allow") if rule in kept.values()]
+    return f"{'; '.join(parts)} (each tool's own rule comes first)" if parts else ""
+
+
 def _schedule_time(fields: dict[str, Any]) -> dict[str, Any]:
     out = {k: fields[k] for k in _SCHEDULE_TIME if k in fields}
     if "cron_expression" in out:

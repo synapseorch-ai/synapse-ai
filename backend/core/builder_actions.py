@@ -78,7 +78,8 @@ ACTIONS: dict[str, str] = {
     "recording_delete": "delete a recording and its pictures (`recording`)",
     "widget_create": "make a website widget (`name`; `agent`: the agent that answers; `sites`: the sites it may sit on, "
                      "as https://example.com; `visitor_tools`: what a visitor may use, only what the person named: a "
-                     "tool by its name, or a knowledge base by its name to let visitors search it; "
+                     "tool by its name, a knowledge base by its name to let visitors search it, or `all` when they "
+                     "said all of its tools (read in code as the agent's own); "
                      "`greeting`, `title`, `accent`, `theme`, `position`, `launcher_label`, `font`, `header_style`, "
                      "`launcher`, `daily_cap`: messages a day)",
     "widget_update": "change a website widget (`widget`; any of `agent`, `sites`, `visitor_tools`, `greeting`, `title`, "
@@ -160,7 +161,7 @@ SCHEMA = {
                 "visitor_tools": {"type": "array", "items": {"type": "string"},
                                   "description": "widget_*: what a visitor may use, only what the person named: "
                                                  "tools by name, a knowledge base by its name to let visitors "
-                                                 "search it."},
+                                                 "search it, or `all` when they said all of its tools."},
                 "greeting": {"type": "string"},
                 "accent": {"type": "string", "description": "A colour, as #4f46e5."},
                 "theme": {"type": "string", "enum": ["auto", "light", "dark"]},

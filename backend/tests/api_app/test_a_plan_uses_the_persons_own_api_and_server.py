@@ -175,6 +175,26 @@ class TestThePlansApi:
         assert any("its spec has no operation orders_api_list_orders; its tools are: orders_api_getorder, "
                    "orders_api_createorder" in e for e in found.errors)
 
+    @pytest.mark.parametrize("named", ["orders_getorder", "api_orders_example_getorder"])
+    async def test_a_tool_named_by_the_api_s_title_or_host_is_the_part_s_own(self, client, run, named):
+        """F1868: the part's name makes `orders_api_getorder`, and a step named the same operation by the spec's
+        title ("Orders") or its server's host (api.orders.example); the check said the API was used by nothing, and
+        a planner went round that until the plan was given up on. The same call: it takes the part's own name."""
+        found = await _examine(run, _plan(named, apis=[{"name": "Orders API", "spec": _vault(SPEC)}]))
+        assert found.errors == [], found.errors
+        assert found.plan.steps[0].tool == GET_ORDER and found.plan.apis[0].tools == [GET_ORDER]
+
+    async def test_another_prefix_or_a_tool_here_by_that_name_is_held_as_before(self, client, run):
+        from core.store.resources import save_tools
+
+        found = await _examine(run, _plan("stripe_getorder", apis=[{"name": "Orders API", "spec": _vault(SPEC)}]))
+        assert found.plan.steps[0].tool == "stripe_getorder"
+        assert any("no step or agent uses it" in e for e in found.errors), found.errors
+        await save_tools([{"name": "orders_getorder", "tool_type": "http", "method": "GET",
+                           "url": "https://legacy.example/orders/{{order_id}}"}])
+        found = await _examine(run, _plan("orders_getorder", apis=[{"name": "Orders API", "spec": _vault(SPEC)}]))
+        assert found.plan.steps[0].tool == "orders_getorder"
+
     async def test_a_spec_it_cannot_read_goes_back_to_the_planner(self, client, run):
         found = await _examine(run, _plan(apis=[{"name": "Orders API", "spec": "specs/gone.json"}]))
         assert any(e.startswith("apis 'Orders API': Not found: specs/gone.json") for e in found.errors)
