@@ -36,7 +36,9 @@ RUN pip install --no-cache-dir -r requirements.lock
 # until SYNAPSE_TELEMETRY=otlp or OTLP_ENDPOINT is set (core/telemetry/config.py).
 COPY backend/requirements-telemetry.txt backend/requirements-telemetry.lock ./
 RUN pip install --no-cache-dir -r requirements-telemetry.lock
-RUN pip install playwright && playwright install chromium --with-deps
+# The browser is installed by the Playwright the lockfile pins, after it: a Playwright release
+# launches only the browser build it was made with (F1869).
+RUN python -m playwright install chromium --with-deps
 
 COPY backend/core ./core
 COPY backend/services ./services
