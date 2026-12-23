@@ -58,6 +58,7 @@ export {
   type Tone,
 } from "./text";
 export { FRAME_WIDTHS, PAGE_GUTTER, PageFrame, PageFrameHeader, type PageWidth } from "./page-frame";
+export { Skeleton, SkeletonField, SkeletonScreen, SkeletonText } from "./skeleton";
 export { StatStrip, type StatCell, type StatDot } from "./stat-strip";
 export { BarList, Meter, type BarRow } from "./bars";
 export { Screen, type ScreenWidth } from "./screen";

@@ -24,8 +24,6 @@ RUN npm install -g \
     @modelcontextprotocol/server-sequential-thinking \
     @playwright/mcp@0.0.83
 
-RUN pip install playwright && playwright install chromium --with-deps
-
 WORKDIR /app
 
 # Install from the lockfile so images resolve the exact tree CI tested.
@@ -36,6 +34,10 @@ RUN pip install --no-cache-dir -r requirements.lock
 # until SYNAPSE_TELEMETRY=otlp or OTLP_ENDPOINT is set (core/telemetry/config.py).
 COPY backend/requirements-telemetry.txt backend/requirements-telemetry.lock ./
 RUN pip install --no-cache-dir -r requirements-telemetry.lock
+# The browser is installed by the Playwright the lockfile pins, after it: a Playwright release
+# launches only the browser build it was made with (F1869). Playwright MCP drives this same
+# browser over its debugging port.
+RUN python -m playwright install chromium --with-deps
 
 COPY backend/core ./core
 COPY backend/services ./services

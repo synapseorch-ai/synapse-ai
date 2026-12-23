@@ -57,6 +57,7 @@ export function PageHeader({
   eyebrow,
   children,
   className,
+  titleAs: Title = "h1",
 }: {
   title: React.ReactNode;
   description?: React.ReactNode;
@@ -70,6 +71,11 @@ export function PageHeader({
   /** Sits above the title — a back link, a breadcrumb. */
   children?: React.ReactNode;
   className?: string;
+  /**
+   * `div` for a page's skeleton (F1871): it shows the title where the page will, in the title's own type, but it is
+   * not the page, so it is no heading for a screen reader or a check to take for the page's name.
+   */
+  titleAs?: "h1" | "div";
 }) {
   return (
     <div className={className}>
@@ -80,7 +86,7 @@ export function PageHeader({
       {/* The actions share the title's row, not the description's: beside the
           whole text block they wrapped under a long description on a phone. */}
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
-        <h1 className={cn(titleClass, "min-w-0 max-sm:text-2xl")}>{title}</h1>
+        <Title className={cn(titleClass, "min-w-0 max-sm:text-2xl")}>{title}</Title>
         {/* Never wider than the row (F1740): a cluster that cannot shrink is as wide as its buttons on one line, so
             on a phone they ran past the edge instead of wrapping under the title. */}
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 empty:hidden">

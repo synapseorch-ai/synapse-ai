@@ -72,6 +72,8 @@ type FrameHeaderProps = {
   bleed?: boolean;
   /** `full` is the header's alone: over a page with an aside it spans the column and the body together. */
   width?: PageWidth | "full";
+  /** `div` while the page is a skeleton (F1871): the title in its place, but no heading yet. */
+  titleAs?: "h1" | "div";
 };
 
 /**
@@ -80,7 +82,7 @@ type FrameHeaderProps = {
  * title its place.
  */
 export function PageFrameHeader({
-  title, description, actions, eyebrow, breadcrumb, tabs, bleed = false, width = "form",
+  title, description, actions, eyebrow, breadcrumb, tabs, bleed = false, width = "form", titleAs,
 }: FrameHeaderProps) {
   return (
     // A rule only where something stands on it or runs up to it: a tab bar, or a
@@ -92,6 +94,7 @@ export function PageFrameHeader({
           title={title}
           description={description}
           actions={actions}
+          titleAs={titleAs}
         />
         {tabs && <div className="mt-4 md:mt-5">{tabs}</div>}
       </div>
@@ -109,6 +112,7 @@ export function PageFrame({
   aside,
   bleed = false,
   width = "form",
+  titleAs,
   children,
 }: Omit<FrameHeaderProps, "width"> & {
   width?: PageWidth;
@@ -136,6 +140,7 @@ export function PageFrame({
       tabs={tabs}
       bleed={bleed}
       width={aside ? "full" : width}
+      titleAs={titleAs}
     />
   );
 

@@ -186,28 +186,48 @@ async def visitor_tool_choices(agent_id: str) -> list[dict]:
 ALL_WORDS = frozenset({"all", "all of its tools", "all its tools", "every tool", "all of them"})
 
 
-async def _own_tools(agent_id: str) -> set[str]:
-    """The tools an agent was given (F1866): its own `tools`, and for an orchestrator agent each Tool step's tool and
-    each Agent step's agent's own, three levels down as the engine nests. Never the built-in tools that come with
-    every agent."""
-    from core.scale.context import resolve_agent, resolve_orchestration
+async def _own_tools(agent_id: str) -> tuple[set[str], list[str]]:
+    """The tools an agent was given (F1866), and the agents among them that hold every tool (F1870).
 
+    Its own `tools`, a whole group (`group:<id>`, as an OpenAPI import is taken) read as that group's tools, and for an
+    orchestrator agent each Tool step's tool and each Agent step's agent's own, three levels down as the engine nests.
+    Never the built-in tools that come with every agent. An agent whose list holds `all`, or that has no list (which
+    the engine reads as `all`), is named in the second part: every tool in the workspace is not "its tools"."""
+    from core.scale.context import resolve_agent, resolve_custom_tools, resolve_orchestration
+
+    in_group: dict[str, set[str]] = {}
+    for ct in await resolve_custom_tools() or []:
+        if isinstance(ct, dict) and ct.get("group") and ct.get("name"):
+            in_group.setdefault(str(ct["group"]), set()).add(str(ct["name"]))
     out: set[str] = set()
+    every: list[str] = []
 
     async def walk(node: dict | None, depth: int) -> None:
         if not node:
             return
-        out.update(str(t) for t in node.get("tools") or [] if isinstance(t, str))
-        if node.get("type") == "orchestrator" and depth < 3:
-            orch = await resolve_orchestration(node.get("orchestration_id") or "")
-            for step in (orch or {}).get("steps") or []:
-                if step.get("type") == "tool" and step.get("forced_tool"):
-                    out.add(str(step["forced_tool"]))
-                elif step.get("type") == "agent" and step.get("agent_id"):
-                    await walk(await resolve_agent(step["agent_id"]), depth + 1)
+        if node.get("type") == "orchestrator":
+            # Its visitors reach its steps' tools, never a list of its own (`visitor_tool_choices`).
+            if depth < 3:
+                orch = await resolve_orchestration(node.get("orchestration_id") or "")
+                for step in (orch or {}).get("steps") or []:
+                    if step.get("type") == "tool" and step.get("forced_tool"):
+                        out.add(str(step["forced_tool"]))
+                    elif step.get("type") == "agent" and step.get("agent_id"):
+                        await walk(await resolve_agent(step["agent_id"]), depth + 1)
+            return
+        listed = node.get("tools", ["all"])
+        for t in listed if isinstance(listed, list) else ["all"]:
+            if not isinstance(t, str):
+                continue
+            if t == "all":
+                every.append(str(node.get("name") or node.get("id") or "This agent"))
+            elif t.startswith("group:"):
+                out.update(in_group.get(t[len("group:"):], set()))
+            else:
+                out.add(t)
 
     await walk(await resolve_agent(agent_id) if agent_id else None, 0)
-    return out
+    return out, list(dict.fromkeys(every))
 
 
 def _named(name: str):
@@ -268,8 +288,13 @@ async def reachable_visitor_tools(agent_id: str, names: list[str], choices: list
         # The person's "all of its tools" (F1866), read here rather than written out by a model (which named a tool the
         # agent doesn't hold, and the whole widget was refused): the agent's own tools its visitors can be given,
         # never the built-in tools every agent has (the file readers), with the rest of what was named.
-        own = await _own_tools(agent_id)
-        from core.knowledge.agent_contract import READ_TOOL, SEARCH_TOOL
+        own, every = await _own_tools(agent_id)
+        if every:
+            # An agent that may use every tool in the workspace (F1870): "all of its tools" would be all of them, on a
+            # page any stranger can open. Asked, never guessed: the widget is refused with the question.
+            names = " and ".join(f'"{n}"' for n in every)
+            raise WidgetRefused(f"{names} may use every tool in this workspace, so \"all of its tools\" would put "
+                                f"every one of them on your site. Say which tools visitors may use.", 422)
 
         mine = [n for n in sorted(known) if n in own or n in (SEARCH_TOOL, READ_TOOL)]
         asked = list(dict.fromkeys([*mine, *(n for n in asked if n.casefold() not in ALL_WORDS)]))
