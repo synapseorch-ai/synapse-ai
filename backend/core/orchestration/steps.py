@@ -312,6 +312,10 @@ def _no_answer_reason(step_name: str, no_answer: dict) -> str:
         names = " or ".join(no_answer.get("tools") or [])
         return (f"Agent step '{step_name}' ended without calling {names}, which is how it finishes: it answered in "
                 "words instead, after being reminded.")
+    if no_answer.get("why") == "written_calls":
+        # Its model wrote its calls out as text, and again after being told how (F1883): none of them ran.
+        return (f"Agent step '{step_name}' stopped without an answer: its model wrote its tool calls out as text "
+                "instead of making them, even after being told how, so none of them ran.")
     if no_answer.get("why") == "spend_limit":
         return (f"Agent step '{step_name}' stopped without an answer: another step would pass its team's spend "
                 f"limit (${float(no_answer.get('limit_usd') or 0):g}).")
@@ -713,9 +717,11 @@ class AgentStepExecutor:
                 from core.boards import resolve as _board_resolve
                 await _board_resolve.release(board_holder, settings=None, why="the step ended", run_id=run.run_id)
 
-        if no_answer is not None and no_answer.get("why") == "no_finish" and step.finish_fallback is not None:
-            # It answered in words after its reminder, and the step says what it ends with then (F958): code's object,
-            # marked so, never the agent's words as if they were its finish.
+        if (no_answer is not None and no_answer.get("why") in ("no_finish", "written_calls")
+                and step.finish_fallback is not None):
+            # It answered in words after its reminder, or wrote its calls out as text twice (F1883), and the step says
+            # what it ends with then (F958): code's object, marked so, never the agent's words as if they were its
+            # finish.
             final_response, no_answer = {**step.finish_fallback, "fallback": True}, None
         if no_answer is not None:
             # A turn that ended without an answer fails the step with why, as a
