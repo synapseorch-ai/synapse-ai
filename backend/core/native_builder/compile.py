@@ -495,6 +495,11 @@ def _validated(orch: dict[str, Any], agents: dict[str, dict], *, called: bool) -
     # and the plan after it is turned on is checked whole (F1203).
     verdict = _validate_orchestration(orch, agents=agents, allow_dead_ends=called,
                                       knowledge_later=not knowledge_enabled())
+    # A plan has no run caller to seed a key (F1872): a prompt reading one nothing writes always reads empty, so the
+    # plan goes back with it rather than being shown. A saved workflow keeps `unset_reads`' warning (F434's seed).
+    from core.orchestration.branch_keys import never_written_reads
+
+    verdict["issues"] = [*verdict["issues"], *never_written_reads(orch)]
     try:
         Orchestration.model_validate(orch)
     except Exception as e:  # noqa: BLE001 — the engine would refuse it the same way

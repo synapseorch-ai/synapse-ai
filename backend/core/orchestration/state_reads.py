@@ -113,9 +113,10 @@ def writers(steps: list) -> dict[str, list[dict]]:
 
 def prompt_reads(step: dict) -> set[str]:
     """The keys a model's prompt names: an Agent's, an LLM's or a Tool step's
-    template and a Retrieve step's query — where an unset key reads empty."""
+    template and a Retrieve step's query — where an unset key reads empty — and a
+    Workflow step's text, which is its inner run's whole input (F1872)."""
     texts = []
-    if step.get("type") in ("agent", "llm", "tool"):
+    if step.get("type") in ("agent", "llm", "tool", "workflow"):
         texts.append(step.get("prompt_template") or "")
     if step.get("type") == "retrieve" and isinstance(step.get("retrieve"), dict):
         texts.append(str(step["retrieve"].get("query") or ""))

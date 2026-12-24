@@ -186,6 +186,33 @@ def unset_reads(orch: dict) -> list[str]:
     return sentences
 
 
+def never_written_reads(orch: dict) -> list[str]:
+    """One sentence per prompt read of a key no step writes and the state schema does not declare (F1872).
+
+    On a saved workflow that is `unset_reads`' warning: a run's caller may seed such a key through the API's
+    `initial_state` (F434). A plan Synapse AI writes has no such caller, so there the read can only ever be empty, and
+    the plan is sent back with it. A step in a for-each loop is told the loop's item, which is what it usually meant:
+    a loop handed each lead to its inner workflow as `{{ state.item }}`, and every inner run started empty.
+    """
+    walk = Walk(orch)
+    declared = set(orch.get("state_schema") or {})
+    written = _written(walk)
+    loops = {sid: s for s in walk.steps if s.get("type") == "loop" and s.get("loop_over")
+             for sid in s.get("loop_step_ids") or []}
+    sentences: list[str] = []
+    for step in walk.steps:
+        for key in sorted(prompt_reads(step) - ENGINE_KEYS - declared - written):
+            if key.startswith("_"):
+                continue  # the engine's own, such as a loop's `_loop_total`
+            loop = loops.get(step["id"])
+            hint = (f" It runs in the loop '{loop['id']}', whose item is "
+                    f"{{{{ state.{loop.get('loop_item_key') or 'loop_item'} }}}}." if loop else "")
+            sentences.append(f"Step '{step['id']}' reads {{{{ state.{key} }}}}, which no step writes and the state "
+                             f"schema does not declare, so it always reads empty.{hint} Read a key an earlier step "
+                             f"writes, or declare it in the state schema.")
+    return sentences
+
+
 # cap-05: a Transform read `state.extract_webhook` after a join only one branch of which wrote it, and the run that
 # took the other failed "no key 'extract_webhook' here". A prompt reads an unset key empty (above, a warning); these
 # readers break: a Transform's state has no default for a missing key (`execution.scripts`), a Loop over a missing

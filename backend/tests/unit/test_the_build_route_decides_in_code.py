@@ -336,10 +336,11 @@ async def test_a_knowledge_step_while_knowledge_is_off_is_its_switch_on_the_revi
     use_saved_settings(monkeypatch)
     find = {"id": "find", "type": "retrieve", "name": "Find the price", "does": "Looks the item up in the price list",
             "config": {"retrieve": {"kb_ids": [], "query": "{state.user_input}"}}}
+    tell = {**TELL, "prompt": "Draft a short delay warning from {{ state.find.context }}."}
     run = await _run()
-    sent, _ = await _call("submit_plan", _plan(find, TELL), run)
+    sent, _ = await _call("submit_plan", _plan(find, tell), run)
     assert "error" not in sent, sent
-    out, _ = await _check(run, {"finish": "submit_plan", **_plan(find, TELL)})
+    out, _ = await _check(run, {"finish": "submit_plan", **_plan(find, tell)})
     assert "turn_on:knowledge" in out["offers"] and "build" not in out["offers"]
     assert "Knowledge is switched off in this workspace: turn it on in Settings › General › Knowledge" in out["say"]
 

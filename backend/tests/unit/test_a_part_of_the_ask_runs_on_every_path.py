@@ -27,14 +27,14 @@ def invoices(*, check_on_every_path: bool = False, when: str | None = None, step
     """a tester's plan, near enough: a form, then over $1,000?, the terms check on one arm (or before the branch)."""
     if check_on_every_path:
         flow = [{"id": "check", "type": "llm", "name": "Check against the terms", "does": "Checks the invoice",
-                 "prompt": "Check {{state.invoice}} against the terms.", "next": "over"},
+                 "prompt": "Check {{state.submit}} against the terms.", "next": "over"},
                 {"id": "over", "type": "if_else", "name": "Over $1,000?", "does": "Splits by amount",
                  "condition": "state.invoice.amount > 1000", "branches": {"true": "approve", "false": "end"}}]
     else:
         flow = [{"id": "over", "type": "if_else", "name": "Over $1,000?", "does": "Splits by amount",
                  "condition": "state.invoice.amount > 1000", "branches": {"true": "check", "false": "end"}},
                 {"id": "check", "type": "llm", "name": "Check against the terms", "does": "Checks the invoice",
-                 "prompt": "Check {{state.invoice}} against the terms.", "next": "approve"}]
+                 "prompt": "Check {{state.submit}} against the terms.", "next": "approve"}]
     part = {"part": "check each new supplier invoice against our terms", "how": how,
             **({"steps": steps if steps is not None else ["check"]} if how == "plan" else {}),
             **({"when": when} if when else {}), **({"why_not": "Not here."} if how == "not_done" else {})}

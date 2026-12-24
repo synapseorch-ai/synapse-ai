@@ -5,7 +5,8 @@
 * **F764**: no sentence of twelve words or more is written in two places unless both name one library passage
   (`{{PROMPT:name}}`): a fix to one pasted copy leaves the others as they were.
 * **F767**: a for-each loop's body step leads its prompt with the item it works on; "the next item" framing made a
-  model continue a sequence instead of doing its own item's task.
+  model continue a sequence instead of doing its own item's task. A Workflow step's text, its inner run's input, too
+  (F1872).
 
 A *place* is one prompt a model reads: `agent:<id>` (its system prompt), `step:<id>.<field>`, `fragment:<name>`.
 """
@@ -91,7 +92,8 @@ def loops_not_item_first(orch: dict[str, Any]) -> list[str]:
         item = loop.get("loop_item_key") or "loop_item"
         for sid in loop.get("loop_step_ids") or []:
             body = steps.get(sid) or {}
-            prompt = body.get("prompt_template") if body.get("type") in ("agent", "llm", "tool") else None
+            # A Workflow step's text is its inner run's whole input, so it leads with the item too (F1872).
+            prompt = body.get("prompt_template") if body.get("type") in ("agent", "llm", "tool", "workflow") else None
             if not isinstance(prompt, str) or not prompt.strip():
                 continue
             first = one_form(next(line for line in prompt.splitlines() if line.strip()))
