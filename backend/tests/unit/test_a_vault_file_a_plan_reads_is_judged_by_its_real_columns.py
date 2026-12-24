@@ -37,7 +37,15 @@ INVOICES = ("invoice,client,email,total,issued,status\n"
 CLIENTS = json.dumps([{"name": "Harbor & Pine", "email": "office@example.com"},
                       {"name": "Lantern Bakery", "email": "hello@example.com", "phone": "555-0100"}])
 NOTES = "Call the office on Mondays.\nInvoices go out on the 4th.\n"
-FILES = {"invoices.csv": INVOICES, "clients.json": CLIENTS, "notes.txt": NOTES}
+#: Files whose first row or keys are data, not names: a CSV with no header row, and JSON keyed by its own values.
+NO_HEADER = "1001,Ann Lee,ann@example.com,2031-01-02\n1002,Bo Chan,bo@example.com,2031-01-05\n"
+PLACES = "Ann Lee,Chennai\nBo Chan,Madurai\n"
+PLANS = json.dumps({"ann@example.com": {"plan": "gold"}, "bo@example.com": {"plan": "silver"}})
+FILES = {"invoices.csv": INVOICES, "clients.json": CLIENTS, "notes.txt": NOTES, "people.csv": NO_HEADER,
+         "places.csv": PLACES, "plans.json": PLANS}
+#: What those files hold that is data: never said, never in the code that runs.
+DATA = ("1001", "Ann Lee", "ann@example.com", "2031-01-02", "Bo Chan", "bo@example.com", "Chennai", "Madurai",
+        "gold", "silver")
 #: The rows' own values: what never leaves the file, in what goes back, on the card or in the code that runs.
 VALUES = ("INV-7", "INV-8", "Harbor & Pine", "billing@example.com", "420.00", "2031-03-04", "Lantern Bakery",
           "office@example.com", "555-0100", "Mondays")
@@ -223,6 +231,59 @@ class TestNearMissesStayQuiet:
         assert found.practice == [] and here.calls == 0, found.practice
 
 
+class TestAFileWhoseNamesMayBeDataSaysNone:
+    """A file's first row is its column names only where none of it looks like data and some of it is a common
+    column word; an object keyed by its own values gives none of its keys. Where a file gives no names, nothing says
+    any, and its Tool step is practised as before: a made-up answer, so it can't send a plan back either."""
+
+    @pytest.mark.parametrize("path,text", [
+        ("people.csv", NO_HEADER),
+        ("places.csv", PLACES),
+        ("colours.csv", "fit,drop,hem\nslim,long,raw\n"),
+        ("twice.csv", "name,name,status\na,b,c\n"),
+        ("gap.csv", "name,,status\na,b,c\n"),
+        ("long.csv", "name,What the customer told us when they first called about the job\na,b\n"),
+    ])
+    def test_a_first_row_that_may_be_data_gives_no_columns(self, path, text):
+        assert practice_run.names_of(path, text) is None
+
+    @pytest.mark.parametrize("text", [PLANS, json.dumps({"ann": {"plan": "gold"}, "bo": {"plan": "silver"}})])
+    def test_an_object_keyed_by_its_values_gives_none_of_its_keys_and_its_values_are_still_read(self, text):
+        assert practice_run.names_of("plans.json", text) == {"keys": ["plan"]}
+
+    @pytest.mark.parametrize("path,text,names", [
+        ("quotes.csv", "quote,customer,email,quoted,price,sent,status\nQ-1,A,a@example.com,x,$1,2031-01-01,open\n",
+         {"columns": ["quote", "customer", "email", "quoted", "price", "sent", "status"]}),
+        ("orders.csv", "Order ID,Customer Name,Total\n7,A,3\n", {"columns": ["Order ID", "Customer Name", "Total"]}),
+        ("bom.csv", "\ufeffid,name\n1,A\n", {"columns": ["id", "name"]}),
+        ("cities.json", json.dumps([{"id": 1, "city": "x"}]), {"keys": ["id", "city"]}),
+        ("items.json", json.dumps({"items": [{"sku": "a", "qty": 2}]}), {"keys": ["items", "sku", "qty"]}),
+    ])
+    def test_a_real_header_and_real_keys_still_give_their_names(self, path, text, names):
+        assert practice_run.names_of(path, text) == names
+
+    @pytest.mark.parametrize("path", ["people.csv", "places.csv"])
+    async def test_a_tool_step_reading_a_file_with_no_header_is_practised_as_before(self, here, path):
+        found = await _found(_plan(_read(path), _code(ROWS + "result = [r['x'] for r in rows]")))
+        assert found.practice == [] and here.calls == 0, found.practice
+        said = json.dumps([found.practice, found.notes])
+        assert not [d for d in DATA if d in said], said
+
+    async def test_read_vault_of_a_file_with_no_header_puts_none_of_it_in_the_code_or_what_is_said(self, here):
+        code = "import csv, io\nresult = [r['x'] for r in csv.DictReader(io.StringIO(read_vault('people.csv')))]"
+        found = await _found(_plan(_code(code)))
+        said = json.dumps([found.practice, found.notes, here.codes])
+        assert not [d for d in DATA if d in said], said
+
+    async def test_values_read_under_data_keys_are_judged_and_the_keys_never_said(self, here):
+        code = ("import json\nout = []\nfor who, row in json.loads(read_vault('plans.json')).items():\n    try:\n"
+                "        out.append(row['tier'])\n    except KeyError:\n        continue\nresult = out")
+        found = await _found(_plan(_code(code)))
+        assert any("`tier`" in p and "`plan`" in p for p in found.practice), found.practice
+        said = json.dumps([found.practice, found.notes, here.codes])
+        assert not [d for d in DATA if d in said], said
+
+
 # ── the planner, before it plans ──────────────────────────────────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -258,10 +319,16 @@ class TestThePlannerIsGivenTheRealColumns:
         said = json.dumps(pack["vault_files"])
         assert not [v for v in VALUES if v in said], said
 
+    async def test_an_object_keyed_by_data_reaches_the_planner_by_its_values_keys_only(self, vault, monkeypatch):
+        pack = await _pack(monkeypatch, "Each month, read plans.json and send each customer their plan")
+        assert pack["vault_files"]["files"] == [{"path": "plans.json", "keys": ["plan"]}]
+
     @pytest.mark.parametrize("message", [
         "Each weekday, remind each client of their open invoices",
         "Each weekday, remind each client of the open invoices in overdue.csv",
         "Each weekday, read notes.txt and send me a note",
+        "Each weekday, email each person in people.csv",
+        "Each weekday, read places.csv and send me a note",
     ])
     async def test_no_file_named_a_missing_one_or_a_plain_text_one_gives_none(self, vault, monkeypatch, message):
         assert "vault_files" not in await _pack(monkeypatch, message)
