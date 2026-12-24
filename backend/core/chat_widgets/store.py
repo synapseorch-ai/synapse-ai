@@ -119,6 +119,8 @@ def _settled(widget: dict, now: str) -> dict:
     # (F280, `core.visitor`). Never in `public_view`: it tells a stranger what
     # the agent can reach.
     widget["visitor_tools"] = _visitor.clean_tools(widget.get("visitor_tools"))
+    # The one board its visitors may file a lead on (F1875), by id, or none. Never in `public_view` either.
+    widget["lead_board"] = _visitor.clean_id(widget.get("lead_board")) or ""
     # Validated here, once, so the embed page never has to defend itself against
     # a value the API let through — the accent in particular is interpolated
     # into a CSS custom property.
