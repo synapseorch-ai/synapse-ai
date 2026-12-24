@@ -245,6 +245,8 @@ def _empty_answer(provider: str, *, reasoning: str = "", stop_reason=None) -> "E
     if reasoning:
         return EmptyAnswer(
             f"Error: {provider} returned only reasoning, no answer.", reasoning=reasoning)
+    if provider.startswith("The "):  # an endpoint with no name of its own
+        return EmptyAnswer(f"Error: {provider} returned an empty response.")
     return EmptyAnswer(f"Error: Empty {provider} response.")
 
 

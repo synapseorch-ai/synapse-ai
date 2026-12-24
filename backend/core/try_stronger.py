@@ -112,7 +112,8 @@ def chat_failed(final: dict | None, error: dict | None) -> bool:
     """Whether an agent's chat turn failed in a way a stronger model may mend: no answer for a reason other than a
     cap, or the model erred."""
     if error is not None:
-        return error.get("kind") == "model"
+        # A reply that did not fit (F1885) is not mended by a stronger model, which has the same limit.
+        return error.get("kind") == "model" and not error.get("cut")
     no_answer = (final or {}).get("no_answer")
     return isinstance(no_answer, dict) and no_answer.get("why") not in CAPPED
 
@@ -210,6 +211,9 @@ async def _why_not(run, session_id: str | None = None) -> str | None:
         return TRIED  # a turn tried again is not offered again: once, never a chain up the menu
     if run.shared_state.get(PRESSED):
         return TRIED  # its retry was pressed already (another tab, a double press: the review's 6)
+    newest = next((e for e in reversed(run.step_history or []) if isinstance(e, dict) and e.get("error")), None)
+    if isinstance((newest or {}).get("model_failure"), dict) and newest["model_failure"].get("cut"):
+        return NOTHING_STRONGER  # its reply did not fit: a stronger model has the same limit (F1885)
     if run.shared_state.get("effort_accepted"):
         return TRIED  # built on the stronger model the effort offer gave (F1153): said, never offered again
     from core.models_orchestration import Orchestration

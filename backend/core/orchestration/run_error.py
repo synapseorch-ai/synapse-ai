@@ -88,11 +88,13 @@ def model_failure_of(exc: BaseException) -> dict | None:
     seen = 0
     while exc is not None and seen < 5:
         if isinstance(exc, LLMError):
-            from core.model_failures import failure_sentence
+            from core.model_failures import failure_sentence, was_cut
 
             # `said`: what a person is told of it, decided here where the error is whole (F1502): our own sentence
             # where our code worded it, the gateway's, or ours for its kind; never a provider's words.
-            return {"code": exc.code, "ours": failure_is_ours(exc), "said": clean(failure_sentence(exc))}
+            # `cut`: its reply did not fit in the output limit (F1885), which another model does not mend.
+            return {"code": exc.code, "ours": failure_is_ours(exc), "said": clean(failure_sentence(exc)),
+                    **({"cut": True} if was_cut(exc) else {})}
         exc, seen = exc.__cause__ or exc.__context__, seen + 1
     return None
 

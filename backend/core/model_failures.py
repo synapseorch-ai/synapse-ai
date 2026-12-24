@@ -20,12 +20,24 @@ MODEL_FAILURE = {
     "unknown_model": "No provider's model ids are written this way, so nothing was called. Check the agent's model.",
 }
 
+#: A reply cut at the output limit with nothing usable in it (F1885): the same code, `model_no_answer`, but the model did
+#: answer, and what to do about it differs. No setting is named: a deployment's own limit can sit under a workspace's.
+DID_NOT_FIT = ("The answer didn't fit in one reply from this model, so it was cut off before it could be used. Try asking "
+               "for it in smaller parts.")
+
 #: How `llm_providers` begins a refusal the platform's gateway made itself; what follows is its sentence.
 GATEWAY_REFUSED = "Model gateway refused the call: "
 
 #: How the gateway says it took a model out of its own catalogue: "Nova Pro is no longer available on Synapse. Pick
 #: another model for this agent." A person picks the replacement, so no stand-in answers for it (F1767).
 WITHDRAWN = " is no longer available on "
+
+
+def was_cut(exc: BaseException) -> bool:
+    """Whether a model call failed because its reply was cut at the output limit with nothing usable in it."""
+    from core.llm_providers import EmptyAnswer
+
+    return isinstance(exc, EmptyAnswer) and exc.stop_reason == "max_tokens"
 
 
 def failure_sentence(exc: BaseException) -> str:
@@ -43,6 +55,8 @@ def failure_sentence(exc: BaseException) -> str:
             return message.removeprefix(GATEWAY_REFUSED)
         if exc.code == UNKNOWN_MODEL and message.startswith(UNKNOWN_LEAD):
             return message
+        if was_cut(exc):
+            return DID_NOT_FIT
         if exc.code in MODEL_FAILURE:
             return MODEL_FAILURE[exc.code]
     return "The model call failed."

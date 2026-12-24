@@ -80,6 +80,23 @@ def unparsed_nudge(agent: dict | None) -> str:
     return SHORTER_UNPARSED_NUDGE if (agent or {}).get("parse_retry") == "shorter" else UNPARSED_NUDGE
 
 
+#: What an agent is told when its reply was cut at the output limit. Kept word for word for every agent whose definition
+#: does not ask otherwise, as `UNPARSED_NUDGE` is.
+CUT_NUDGE = ("\nSystem: your previous response was cut off at the output limit before it "
+             "finished. Continue from exactly where you stopped. If you were writing a tool "
+             "call, emit the whole call again as valid JSON.\n")
+#: For an agent that asks for a shorter retry (F1885): the whole call again is cut at the same limit again.
+SHORTER_CUT_NUDGE = ("\nSystem: your last reply was cut off at the output limit before its tool call was finished, so "
+                     "that call was not made. Send it again, shorter: the whole call as one valid JSON object, "
+                     '{"tool": "<name>", "arguments": {...}}, with '
+                     "each step's words kept to what it needs.\n")
+
+
+def cut_nudge(agent: dict | None) -> str:
+    """The words after a reply cut at the output limit, decided by the definition as `unparsed_nudge` is."""
+    return SHORTER_CUT_NUDGE if (agent or {}).get("parse_retry") == "shorter" else CUT_NUDGE
+
+
 def _builder_reads() -> frozenset[str]:
     """The AI builder's tools that only read (`builder_access.READS`): reads for the repeat guard (F1236)."""
     from core.builder_access import READS
@@ -3012,7 +3029,13 @@ async def run_agent_step(
                         yield {"type": "reasoning_only", "turn": turn + 1, "retry": _reasoning_retries,
                                "effort": _retry_effort}
                         continue
-                    if not (_thought_only and llm_err.stop_reason == "max_tokens"):
+                    # Cut at the cap with nothing left in it (F1885): the call it was writing never finished, and a
+                    # gateway leaves such a call out. Asked again within the same bound as any cut reply; past it
+                    # there are no words to accept, so it fails, said as an answer that did not fit.
+                    _cut_empty = (isinstance(llm_err, EmptyAnswer) and not _thought_only
+                                  and llm_err.stop_reason == "max_tokens"
+                                  and _truncation_retries < MAX_TRUNCATION_RETRIES and turn + 1 < max_turns)
+                    if not (_cut_empty or (_thought_only and llm_err.stop_reason == "max_tokens")):
                         _llm_duration = round(time.time() - _llm_start, 1)
                         error_msg = f"LLM Error ({_llm_duration}s): {llm_err}"
                         _log.warning(f"❌ {error_msg}")
@@ -3030,7 +3053,8 @@ async def run_agent_step(
                         if isinstance(llm_err, LLMError):
                             raise
                         raise LLMError(str(llm_err)) from llm_err
-                    # Cut off at the output cap while still thinking: not a
+                    # Cut off at the output cap while still thinking, or
+                    # before its first call was finished: not a
                     # failure but a truncated reply, which the check below asks
                     # the model to continue — as it did when this came back as
                     # text.
@@ -3082,9 +3106,7 @@ async def run_agent_step(
                     _log.warning(f"⚠️ Response hit the output limit (retry {_truncation_retries}/{MAX_TRUNCATION_RETRIES})")
                     current_context_text += (
                         f"\n[Turn {turn + 1} — Partial]\n{llm_output}\n"
-                        "\nSystem: your previous response was cut off at the output limit before it "
-                        "finished. Continue from exactly where you stopped. If you were writing a tool "
-                        "call, emit the whole call again as valid JSON.\n"
+                        + cut_nudge(active_agent)
                     )
                     if _cut_is_words and _answer_filter is not None:
                         # A cut answer's start is kept (F1273), so it stays shown: what the filter held goes out,
