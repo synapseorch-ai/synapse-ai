@@ -1785,9 +1785,11 @@ async def run_agent_step(
             # The knowledge tools are the agent's by its bases, not its tool
             # list; offered here only over bases open to visitors (above), and
             # still only when the owner ticked them (`allows`).
+            # A board tool is the turn's by its boards: a visitor's only one is its lead board's `board_add`
+            # (F1875), which `allows` admits only with a lead board.
             return _visitor.allows(name) and (
                 "all" in allowed_tools or name in allowed_tools or name in _type_defaults
-                or name in _visitor_mod.ENGINE_TOOLS or name in _kn_names)
+                or name in _visitor_mod.ENGINE_TOOLS or name in _kn_names or name in _board_names)
         all_tools = [t for t in all_tools if _admits(_tool_label(t))]
         ollama_tools = [t for t in ollama_tools if _admits(t.get("function", {}).get("name", ""))]
         tool_schema_map = {n: s for n, s in tool_schema_map.items() if _admits(n)}
@@ -2346,7 +2348,8 @@ async def run_agent_step(
         # what it was offered. For a visitor the guard admits what was offered
         # (`allowed_tools`, already the owner's list) and the engine's own tools
         # — so a ticked name narrows the agent and never grants it (F280).
-        always_allowed = {n for n in always_allowed if n in _visitor_mod.ENGINE_TOOLS}
+        always_allowed = {n for n in always_allowed if n in _visitor_mod.ENGINE_TOOLS
+                          or (n in _board_names and _visitor.allows(n))}  # its lead board's add (F1875)
 
     # name -> declaration, for the annotation-aware policy check below.
     _tool_by_name = {getattr(t, 'name', None) or t.get('function', {}).get('name'): t

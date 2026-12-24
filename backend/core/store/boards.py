@@ -823,6 +823,25 @@ async def has_open_task(board_ids: list[str], *, now: datetime | None = None) ->
     return row is not None
 
 
+async def visitor_cards_since(board_id: str, source: str, since: datetime) -> list[tuple[datetime, dict[str, Any]]]:
+    """When each card a visitor's turn marked `source` added to this board since `since` was added, and who by
+    (F1875's caps: a conversation's, by its `session`, and a widget's day). `created_by` is JSON on both dialects, so
+    the source is matched here, over that board's cards of the period (a day's at most a cap's worth)."""
+    from core.store import session
+    from core.store.models import BoardCardDB
+
+    async with session() as s:
+        rows = (await s.execute(select(BoardCardDB.created_at, BoardCardDB.created_by).where(
+            BoardCardDB.tenant_id == get_tenant(), BoardCardDB.board_id == board_id,
+            BoardCardDB.by_person.is_(False), BoardCardDB.created_at >= since))).all()
+    out = []
+    for at, by in rows:
+        by = by if isinstance(by, dict) else {}
+        if by.get("source") == source:
+            out.append((at if at.tzinfo else at.replace(tzinfo=timezone.utc), by))
+    return out
+
+
 async def live_count(board_id: str) -> int:
     """Open and claimed cards on a board: what its cap counts."""
     from core.store import session

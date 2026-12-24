@@ -8,6 +8,8 @@
   logged, never silently taken.
 * **Nothing, and no query**, while Boards are off, on a visitor's turn (C4), for a caller with its own tool list
   (the AI builder), and in a nested turn: a helper (S1) or a delegate's member (TEAM1a decides members).
+* **A visitor's one board** where its widget names a shared board to file leads on (F1875): that board alone, at
+  add, whatever the agent's own access, and never its name.
 
 The caller passes the scope (`board_scope`): no workflow or schedule id reaches the engine otherwise.
 """
@@ -59,9 +61,13 @@ class TurnBoard:
     name: str
     access: str  # add | work
     own: bool
+    #: A visitor's lead board (F1875): its name is the workspace's, not said to the visitor's turn.
+    lead: bool = False
 
     @property
     def label(self) -> str:
+        if self.lead:
+            return "the team's list"
         if self.own:
             return f"this {self.scope}'s board"
         return f"the shared board '{self.name}'"
@@ -77,6 +83,8 @@ class TurnBoards:
     #: Whether this turn holds a claim it should renew, and when it last did.
     holding: bool = False
     renewed_at: float = field(default_factory=time.monotonic)
+    #: A visitor's turn (F1875): the source its cards are marked with, `visitor:<widget or channel id>`; else "".
+    visitor: str = ""
     #: The version of each card this turn was shown (BOARD2, D297): `seen` by any view (a digest line, a list, a
     #: full read, its own add), `read` by a full one. An agent never names a version; its updates use these.
     seen: dict[str, int] = field(default_factory=dict)
@@ -158,7 +166,10 @@ async def turn_boards(*, agent: dict[str, Any], agent_id: str, source: str, run_
     knobs = board_settings(settings)
     if not knobs.enabled:
         return None
-    if visitor is not None or tools_override is not None or not persist_turn:
+    if visitor is not None:
+        return await _visitors(visitor, agent=agent, agent_id=agent_id, run_id=run_id, session_id=session_id,
+                               max_open=knobs.max_open_cards) if persist_turn and tools_override is None else None
+    if tools_override is not None or not persist_turn:
         return None
     scope = BoardScope.of(board_scope)
     own_on = ((agent.get("boards") or {}).get("own", True) is not False)
@@ -200,6 +211,30 @@ async def turn_boards(*, agent: dict[str, Any], agent_id: str, source: str, run_
         run_id=run_id,
         max_open=knobs.max_open_cards,
     )
+
+
+async def _visitors(visitor: Any, *, agent: dict[str, Any], agent_id: str, run_id: str | None, session_id: str,
+                    max_open: int) -> TurnBoards | None:
+    """A visitor's one board, or None: the shared board its widget files leads on, at add (F1875). Only a shared
+    board that is here: a deleted one, or another kind's id, is no board. One query, and none without a lead board."""
+    board_id = getattr(visitor, "lead_board", None)
+    if not board_id:
+        return None
+    try:
+        board = await store.get_board(board_id)
+    except Exception as exc:  # noqa: BLE001 — a board never fails a turn
+        logger.warning("a visitor's lead board %s not read; this turn has none: %s", board_id, exc)
+        return None
+    if board is None or board.scope != "shared":
+        return None
+    name = str(agent.get("name") or agent_id)
+    source = f"visitor:{getattr(visitor, 'origin', '') or getattr(visitor, 'surface', 'widget')}"
+    return TurnBoards(
+        boards=[TurnBoard(board_id=board.id, scope="shared", scope_id="", name=board.name, access="add", own=False,
+                          lead=True)],
+        holder=store.Holder(agent=agent_id, key=f"session:{session_id}", label=f"{name} (a visitor's chat)"),
+        actor=store.Actor(agent=agent_id, agent_name=name, run=run_id or "", session=session_id, source=source),
+        run_id=run_id, max_open=max_open, visitor=source)
 
 
 async def release(holder_key: str, *, settings: dict[str, Any] | None, agent: str | None = None,
