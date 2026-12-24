@@ -100,6 +100,8 @@ _LOOK = {
     "accent": {"type": "string"}, "theme": {"type": "string"}, "position": {"type": "string"},
     "launcher": {"type": "string"}, "font": {"type": "string"}, "header_style": {"type": "string"},
     "daily_message_cap": {"type": "integer"}, "enabled": {"type": "boolean"},
+    "lead_board": {"type": "string", "description": "“File leads on”: the id of the one shared board its visitors' "
+                                                   "chats may add a lead to, and nothing else; empty for none."},
 }
 _WIDGET = {"widget_id": {"type": "string"}}
 
