@@ -256,6 +256,19 @@ def narrow(a: O.NewAgent, steps: int) -> bool:
             and not (a.memory or a.knowledge or a.browser or a.servers))
 
 
+#: The person's words that put an agent in front of the public (F1877): a website chat or widget, a site's visitors,
+#: live chat, or a bot on a messaging app. "Our website's pages", "chat with me" and "our Slack channel" are not.
+_PUBLIC_CHAT = re.compile(
+    r"\b(?:web\s?site'?s?\s+(?:chat\w*|visitors?)|site'?s?\s+visitors?|chat\s+widget|website\s+widget|live\s+chat"
+    r"|chat(?:\s?bot)?\s+(?:on|for)\s+(?:our|my|their|the|your|its|a)\s+(?:web\s?)?site"
+    r"|(?:telegram|whatsapp|slack|discord)\s+bot)\b", re.I)
+
+
+def faces_the_public(words: str) -> bool:
+    """Whether the person's ask puts what it builds on a website chat or a public bot (F1877)."""
+    return bool(_PUBLIC_CHAT.search(words or ""))
+
+
 async def pick_models(plan: O.Plan, stronger: list[str]) -> tuple[dict[str, O.ModelPick], list[str], str]:
     """Each new agent's model, picked in code from the models this workspace can call (F966): from what it needs, or
     from the person's own wish, never from an id the planner wrote. Returns the picks; what no model here can do (said
@@ -274,6 +287,9 @@ async def pick_models(plan: O.Plan, stronger: list[str]) -> tuple[dict[str, O.Mo
     issues: list[str] = []
     default = MM.workspace_model()
     uses = [s.agent for s in [*plan.steps, *(x for w in plan.inner_workflows for x in w.steps)] if s.agent]
+    # An agent the person's own ask puts on a public chat is offered the stronger model whatever the planner marked
+    # (F1877): the planner's mark came and went on the same ask. Offered only; the person's press picks it.
+    public = faces_the_public(_request_words(_state()))
     for a in plan.agents:
         # A team's lead hands work to its members through a tool call.
         has_tools = bool(a.tools) or a.type == "team"
@@ -295,7 +311,8 @@ async def pick_models(plan: O.Plan, stronger: list[str]) -> tuple[dict[str, O.Mo
         else:
             picks[a.name] = O.ModelPick(model=got.id, name=names.get(got.id, got.id), reason=got.reason,
                                         **({"stronger": up.id, "stronger_price": up.reason}
-                                           if up and a.stronger_helps else {}))
+                                           if up and (a.stronger_helps or (public and a.type in ("agent", "team")))
+                                           else {}))
     return picks, issues, ""
 
 
