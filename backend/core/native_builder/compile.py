@@ -628,8 +628,12 @@ def compile_plan(plan: Plan, *, existing_agents: dict[str, dict] | None = None,
         except (ScheduleInvalid, ValueError) as e:
             issues.append(f"The schedule cannot run: {e}")
     # A board the person gives access to (F1736) is theirs to give: the build neither makes it nor gives it.
+    # Each workflow the build makes works it (F1873): an inner workflow runs under its own id, and a turn's board
+    # tools come only from the board's access list, so a board given to the main workflow alone left the inner
+    # workflow's agents with none to close the card they were run for.
+    workers = [orch_id, *(w.orchestration["id"] for w in inner)]
     boards = [{"name": b.name, "description": b.purpose, "existing": b.existing,
-               "access": [{"kind": "workflow", "id": orch_id, "access": "work"}]}
+               "access": [{"kind": "workflow", "id": wid, "access": "work"} for wid in workers]}
               for b in plan.boards if not b.yours]
     knowledge = [{"name": p.name, "description": p.purpose, "existing": p.existing, "id": kb_ids[p.name],
                   "files": [f for f in dict.fromkeys(f.strip().lstrip("/") for f in p.files if f.strip())
