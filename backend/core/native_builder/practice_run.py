@@ -273,13 +273,15 @@ def made_answer(step: Any, answers: dict[str, dict]) -> Made:
 
 def _file_shape(path: str, text: str) -> str | None:
     """A Vault file's shape with its values made up (D3): a CSV's columns with two made-up rows, a JSON value's keys
-    and types; None for anything else, which leaves the step unpractised. Its own values are never kept."""
+    and types; None for anything else, which leaves the step unpractised. Its own values are never kept: a CSV whose
+    first row may be data, not column names, is not read for a shape at all, and an object keyed by its own values
+    has its keys made up too (F1878)."""
     from core.orchestration.output_fields import sample
 
     text = text[:FILE_BYTES]
     if path.lower().endswith(".csv"):
         rows = list(csv.reader(io.StringIO(text)))[: FILE_ROWS + 1]
-        if not rows:
+        if not rows or not _is_header(rows[0]):
             return None
         header, body = rows[0], rows[1:]
         numeric = [bool(body) and all(_is_number(r[i]) for r in body if i < len(r) and r[i].strip())
@@ -308,8 +310,11 @@ def _is_number(text: str) -> bool:
 
 
 def _made_like(value: Any, sample: Callable) -> Any:
-    """A value with `value`'s keys and types, its own values made up."""
+    """A value with `value`'s keys and types, its own values made up; an object keyed by its own values (F1878) has
+    its keys made up too, its first two values kept in shape."""
     if isinstance(value, dict):
+        if _keyed_by_data(value):
+            return {f"example key {n}": _made_like(v, sample) for n, v in enumerate(list(value.values())[:2], 1)}
         return {k: _made_like(v, sample) for k, v in value.items()}
     if isinstance(value, list):
         return [_made_like(value[0], sample)] * 2 if value else []
@@ -328,6 +333,62 @@ def _made_like(value: Any, sample: Callable) -> Any:
 MAX_NAMES = 60
 _NAME_CHARS = 80
 
+# What may leave the practice of a person's file is its names, never a row's values. A CSV's first row is taken for its
+# column names, and a JSON object's keys for names, only where they can't be data: one gate (`_is_header`,
+# `_keyed_by_data`) for the shape fed to code, for each finding and card line that names them, and for the planner's
+# context. In doubt, a file gives no names and is practised as if the workspace didn't have it: a safe miss.
+
+#: A cell or key that looks like data, not a name: an email, a link or domain, three digits or more (an id, a year,
+#: a phone, an amount), a number or money, a time, a date, a phone in international form, a month and a day.
+_DATA_CELL = re.compile(
+    r"@|://|^www\.|^[\w-]+(?:\.[\w-]+)+$|\d{3,}|^[-+(]?[$€£¥₹]?\s*\d+(?:[.,]\d+)*\s*%?\)?$|\d{1,2}:\d{2}"
+    r"|\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}|^\+\d|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d",
+    re.IGNORECASE)
+#: Words a column's name is commonly made of: the evidence that a first row names columns rather than holds a row.
+_COLUMN_WORDS = frozenset("""
+    id ids no num number code ref reference key uuid sku name names first last full middle title type kind category
+    group tag label status state stage step phase priority email mail phone mobile fax tel address street city town
+    county region country zip postcode postal location lat lng lon latitude longitude url link website site domain
+    date time datetime day week month year created updated modified deleted sent received issued due start end
+    opened closed paid price amount total subtotal sum cost fee tax discount balance budget currency rate qty
+    quantity count unit units size weight height width length colour color value score rating rank percent
+    product item order invoice quote quoted receipt payment method account customer client user owner contact lead
+    deal company organisation organization vendor supplier member employee manager team role department
+    description desc summary note notes comment comments message subject body text content source channel campaign
+    project task ticket issue assignee reviewer approver approved approval follow followup reminder age gender
+    """.split())
+#: A JSON key that is a name: a word, written as code names things.
+_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,39}")
+
+
+def _words(name: str) -> set[str]:
+    """The words of a column's name, split on `_`, `-`, spaces and camelCase, a plural's `s` aside."""
+    name = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", _bare(name))
+    words = {w for w in re.split(r"[^a-z0-9]+", name.lower()) if w}
+    return words | {w[:-1] for w in words if len(w) > 3 and w.endswith("s")}
+
+
+def _is_header(row: list[str]) -> bool:
+    """Whether a CSV's first row is its column names: none of it looks like data (`_DATA_CELL`, an empty or repeated
+    cell, long text), and more of it than not is made of common column words. "Ann Lee,Chennai" is not; a real header
+    of uncommon words is not either, which is the safe miss."""
+    cells = [_bare(c).strip() for c in row]
+    if not cells or any(not c or len(c) > 40 or len(c.split()) > 5 or _DATA_CELL.search(c) for c in cells):
+        return False
+    if len({c.lower() for c in cells}) < len(cells):
+        return False
+    return 2 * sum(1 for c in cells if _words(c) & _COLUMN_WORDS) > len(cells)
+
+
+def _keyed_by_data(obj: dict) -> bool:
+    """Whether an object is a map keyed by its own values (an email, an id, a person's name to their record), whose
+    keys are data: any key that looks like data or isn't a word as code writes one, or two entries or more whose
+    values are all objects with the same keys."""
+    if any(not _IDENT.fullmatch(str(k)) or _DATA_CELL.search(str(k)) for k in obj):
+        return True
+    values = list(obj.values())
+    return len(values) > 1 and all(isinstance(v, dict) for v in values) and len({frozenset(v) for v in values}) == 1
+
 
 @dataclass(frozen=True)
 class _Shape:
@@ -340,23 +401,26 @@ class _Shape:
     csv: bool
     names: tuple[str, ...]
     rows: frozenset
+    #: Whether it holds an object keyed by its own values, whose keys the practice made up.
+    maps: bool = False
 
 
 def _shape_of(path: str, text: str) -> _Shape | None:
-    """`path`'s file by its shape, or None for a file the practice doesn't read for one (not a CSV or JSON). Never
-    raises."""
+    """`path`'s file by its shape, or None for a file the practice doesn't read for one: not a CSV or JSON, or one
+    that gives no names (`_is_header`, `_keyed_by_data`), which is then practised as before. Never raises."""
     try:
         made = _file_shape(path, text)
         if made is None:
             return None
         if path.lower().endswith(".csv"):
             header = next(csv.reader(io.StringIO(made)), [])
-            return _Shape(path, made, True, tuple(header), frozenset({frozenset(header)}) if header else frozenset())
+            return _Shape(path, made, True, tuple(header), frozenset({frozenset(header)})) if header else None
+        value = json.loads(text[:FILE_BYTES])
         keys: dict[str, None] = {}
-        _keys_in(json.loads(text[:FILE_BYTES]), keys)
+        _keys_in(value, keys)
         sets: set[frozenset] = set()
         _key_sets(json.loads(made), sets)
-        return _Shape(path, made, False, tuple(keys), frozenset(sets))
+        return _Shape(path, made, False, tuple(keys), frozenset(sets), _has_map(value)) if keys else None
     except Exception as exc:  # noqa: BLE001 — a file not read for its shape is a step practised as before
         # Its kind only: a parse error's words could quote the file.
         _log.debug("practice: %s not read for its shape: %s", path, type(exc).__name__)
@@ -364,21 +428,33 @@ def _shape_of(path: str, text: str) -> _Shape | None:
 
 
 def _keys_in(value: Any, out: dict[str, None], depth: int = 0) -> None:
-    """Every key `value`'s objects have, at any depth, in the order met: a key only some items have is one too."""
+    """Every key `value`'s objects have, at any depth, in the order met: a key only some items have is one too. An
+    object keyed by its own values gives none of its keys; what it holds is still read."""
     if depth > 20 or len(out) >= 500:
         return
     if isinstance(value, dict):
+        named = not _keyed_by_data(value)
         for k, v in value.items():
-            out.setdefault(str(k), None)
+            if named:
+                out.setdefault(str(k), None)
             _keys_in(v, out, depth + 1)
     elif isinstance(value, list):
         for v in value:
             _keys_in(v, out, depth + 1)
 
 
-def _key_sets(value: Any, out: set[frozenset]) -> None:
+def _has_map(value: Any, depth: int = 0) -> bool:
+    if depth > 20:
+        return False
     if isinstance(value, dict):
-        if value:
+        return _keyed_by_data(value) or any(_has_map(v, depth + 1) for v in value.values())
+    return isinstance(value, list) and any(_has_map(v, depth + 1) for v in value)
+
+
+def _key_sets(value: Any, out: set[frozenset]) -> None:
+    """The key sets of the objects code meets in the made-up value: an object keyed by data is not a row."""
+    if isinstance(value, dict):
+        if value and not _keyed_by_data(value):
             out.add(frozenset(str(k) for k in value))
         for v in value.values():
             _key_sets(v, out)
@@ -393,11 +469,11 @@ def names_of(path: str, text: str) -> dict[str, list[str]] | None:
     shape = _shape_of(path, text)
     if shape is None or not shape.names:
         return None
-    return {"columns" if shape.csv else "keys": [n[:_NAME_CHARS] for n in shape.names[:MAX_NAMES]]}
+    return {"columns" if shape.csv else "keys": [_bare(n)[:_NAME_CHARS] for n in shape.names[:MAX_NAMES]]}
 
 
 def _names_said(names: Any, most: int = MAX_NAMES) -> str:
-    names = [" ".join(str(n).split())[:_NAME_CHARS] for n in names]
+    names = [" ".join(_bare(str(n)).split())[:_NAME_CHARS] for n in names]
     said = ", ".join(f"`{n}`" for n in names[:most])
     return said + (f" and {len(names) - most} more" if len(names) > most else "")
 
@@ -979,7 +1055,12 @@ class _Run:
         if ran.error is not None:
             raised, _, said = ran.error.partition("\n")
             if _SHAPE_ERRORS.search(raised):
-                if _key_error(raised) not in guessed:
+                key = _key_error(raised)
+                if key is not None and any(s.maps for s in way.shapes.values()):
+                    # A file keyed by its own values has its keys made up here (F1878): a key code names in it is
+                    # missing only from the made-up one.
+                    _log.debug("practice: %s read a key of a file keyed by its values", step.id)
+                elif key not in guessed:
                     self._find(plan, step, f"its code stopped on made-up answers: {said or raised}", way,
                                named & set(way.state))
             elif _JSON_ERROR.search(raised) and named & _MESSAGE_KEYS and not self.message_is_json:
