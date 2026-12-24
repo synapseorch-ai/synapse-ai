@@ -43,6 +43,7 @@ import { stepResult, type RunRecord, type StepTime } from '../run/model';
 import { canvasFlags } from './canvasFlags';
 import { ROLE_FILL, stepRole } from './roles';
 import { nodeTypes, useWorkflowGraph, type RunStepStatus } from './useWorkflowGraph';
+import { readsRunInput } from './graph';
 import { validateOrchestration } from './validate';
 import { Dock, ZoomCluster } from './workbench/Controls';
 import {
@@ -454,6 +455,11 @@ function Workbench({
     }, [cardOpen, closeCard]);
 
     // ── Things to check ───────────────────────────────────────────────────
+    // Run now asks for the input first when a step reads it (F1888), on every host: read here, never by each one.
+    const runInput = useMemo(
+        () => run.input && { ...run.input, needed: readsRunInput(orchestration) },
+        [run.input, orchestration],
+    );
     const validation = useMemo(
         () => validateOrchestration(orchestration, agentsRead ? agents : undefined),
         [orchestration, agents, agentsRead],
@@ -652,7 +658,7 @@ function Workbench({
                 onRun={run.onRun}
                 onStop={run.onStop}
                 blocked={validation.errorCount}
-                runInput={run.input}
+                runInput={runInput}
                 lastRun={lastRun ? { shown: lastRun.shown, onShow: lastRun.onShow, loading: lastRun.loading } : undefined}
                 menu={menu}
                 onOpenSettings={openSettings}

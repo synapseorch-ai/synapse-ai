@@ -49,7 +49,7 @@ def test_run_now_opens_the_box_only_when_the_input_is_needed_and_missing():
     body = bar[bar.index("function RunNow("):]
     assert "const asks = blocked === 0 && !!runInput?.needed && !text;" in body
     assert "onClick={asks ? () => setOpen(true) : onRun}" in body
-    assert re.search(r"onClick=\{run\}[^>]*>\s*<Play", body), "the box's own Run goes ahead, with input or without"
+    assert 'variant="primary" onClick={run}' in body, "the box's own Run goes ahead, with input or without"
 
 
 def test_the_canvas_says_whether_it_is_needed_on_every_host():

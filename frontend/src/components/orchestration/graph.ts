@@ -246,6 +246,14 @@ export function hasTypeSpecificConfig(step: StepConfig): boolean {
  */
 export const BUILTIN_STATE_KEYS = ['user_input', 'user_query'];
 
+/** The run's own input under either name, wherever a step reads it: a prompt, code, an argument or its input keys. */
+const RUN_INPUT = /\buser_(?:input|query)\b/;
+
+/** Whether a step reads what the person gives the run when it starts (F1888). */
+export function readsRunInput(orch: Orchestration): boolean {
+    return RUN_INPUT.test(JSON.stringify(orch.steps ?? []));
+}
+
 /**
  * Every state key the orchestration knows about: the engine's built-ins, the
  * declared schema, plus each step's output key. Feeds the input-key chips and

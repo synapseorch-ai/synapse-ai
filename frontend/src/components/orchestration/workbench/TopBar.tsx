@@ -47,8 +47,11 @@ export function TopBar({
     onStop: () => void;
     /** Errors that stop a run: Run now looks disabled and says how many. */
     blocked: number;
-    /** The run's input, behind Run now's chevron. Run now sends it as it stands, empty or not. */
-    runInput?: { value: string; onChange: (value: string) => void; note?: string; estimate?: React.ReactNode };
+    /**
+     * The run's input, behind Run now's chevron. Run now sends it as it stands; when the workflow reads it
+     * (`needed`) and there is none, it opens the box instead (F1888).
+     */
+    runInput?: { value: string; onChange: (value: string) => void; note?: string; estimate?: React.ReactNode; needed?: boolean };
     /** Last run: show each step's time from the last run on the steps (M3a-2). */
     lastRun?: { shown: boolean; onShow: (shown: boolean) => void; loading?: boolean };
     menu: WorkbenchMenuItem[];
@@ -327,20 +330,22 @@ function MarkIcon({ className }: { className?: string }) {
 
 /**
  * Run now, split (Naveen, M3a-1 review): the button runs at once with the input
- * as it stands — none is fine — and the chevron beside it opens the input, with
- * a Run of its own. The input sat under the old canvas, on the Run Log tab.
+ * as it stands, and the chevron beside it opens the input, with a Run of its own.
+ * None is fine for a workflow that reads none; one that does is asked for it
+ * first (F1888), since a run with nothing in it still pays for its model calls. The input sat under the old canvas, on the Run Log tab.
  */
 function RunNow({ onRun, blocked, phone, runInput }: {
     onRun: () => void;
     blocked: number;
     phone: boolean;
-    runInput?: { value: string; onChange: (value: string) => void; note?: string; estimate?: React.ReactNode };
+    runInput?: { value: string; onChange: (value: string) => void; note?: string; estimate?: React.ReactNode; needed?: boolean };
 }) {
     const [open, setOpen] = useState(false);
     const text = runInput?.value.trim() ?? '';
     const hint = blocked > 0
         ? `Fix ${blocked} problem${blocked === 1 ? '' : 's'} first`
         : text ? `Runs with “${text.length > 60 ? `${text.slice(0, 60)}…` : text}”` : null;
+    const asks = blocked === 0 && !!runInput?.needed && !text;
     const run = () => {
         setOpen(false);
         onRun();
@@ -352,7 +357,8 @@ function RunNow({ onRun, blocked, phone, runInput }: {
                 <Button
                     size="sm"
                     variant="primary"
-                    onClick={onRun}
+                    onClick={asks ? () => setOpen(true) : onRun}
+                    aria-haspopup={asks ? 'dialog' : undefined}
                     aria-disabled={blocked > 0 || undefined}
                     data-tour="canvas-run"
                     // One name at every width: a phone shows the shorter word.
@@ -407,6 +413,11 @@ function RunNow({ onRun, blocked, phone, runInput }: {
                                     }
                                 }}
                             />
+                            {asks && (
+                                <p className="mt-2 text-xs leading-relaxed text-text-muted">
+                                    This workflow reads its input. Run without any and its steps have nothing to work on.
+                                </p>
+                            )}
                             {runInput.note && (
                                 <p className="mt-2 text-xs leading-relaxed text-text-muted">{runInput.note}</p>
                             )}
