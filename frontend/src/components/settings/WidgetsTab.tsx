@@ -34,11 +34,17 @@ interface WidgetRecord {
     /** The tools a visitor's turn may use — none unless ticked (F280). Absent
      *  on a widget saved before the list existed, which means none. */
     visitor_tools?: string[];
+    /** "File leads on" (F1875): the one shared board its visitors' chats may add a lead to, by id; empty for none. */
+    lead_board?: string;
     /** What the save writes, as read (F1842): sent back as `If-Match`, so a save from an older copy is refused. */
     version?: string;
 }
 
 interface AgentOption { id: string; name: string }
+interface BoardOption { id: string; name: string }
+
+/** The picker's "no board": a Select holds no empty value. */
+const NO_LEAD_BOARD = '__none__';
 
 const BLANK = {
     name: '',
@@ -88,6 +94,8 @@ const THEMES = [
 export const WidgetsTab = () => {
     const [widgets, setWidgets] = useState<WidgetRecord[]>([]);
     const [agents, setAgents] = useState<AgentOption[]>([]);
+    /** The shared boards a widget may file leads on; null while Boards are off or unread. */
+    const [sharedBoards, setSharedBoards] = useState<BoardOption[] | null>(null);
     const [selectedId, setSelectedId] = useState<string>('');
     const [creating, setCreating] = useState(false);
     const [form, setForm] = useState({ ...BLANK });
@@ -121,11 +129,15 @@ export const WidgetsTab = () => {
     useEffect(() => {
         let cancelled = false;
         void (async () => {
-            const [w, a] = await Promise.all([
+            const [w, a, b] = await Promise.all([
                 fetch('/api/widgets').then((r) => (r.ok ? r.json() : [])),
                 fetch('/api/agents').then((r) => (r.ok ? r.json() : [])),
+                fetch('/api/boards').then((r) => (r.ok ? r.json() : null)).catch(() => null),
             ]);
             if (cancelled) return;
+            const boards = b && Array.isArray(b.boards) ? b.boards : null;
+            setSharedBoards(boards ? boards.filter((x: { scope?: string }) => x.scope === 'shared')
+                .map((x: BoardOption) => ({ id: x.id, name: x.name })) : null);
             const rows: WidgetRecord[] = Array.isArray(w) ? w : [];
             setWidgets(rows);
             setLoaded(true);
@@ -428,6 +440,32 @@ export const WidgetsTab = () => {
                                                     onChange={(visitor_tools) => draft({ visitor_tools })}
                                                     idPrefix="widget-visitor-tool"
                                                     subject="Visitors"
+                                                />
+                                            )}
+                                        </div>
+
+                                        <div className="grid gap-1.5">
+                                            <span className="block text-sm font-medium text-text">File leads on</span>
+                                            <p className="m-0 text-xs text-text-faint">
+                                                A shared board its visitors&apos; chats may add a lead to: each one a task marked
+                                                as a visitor&apos;s, at most 3 a conversation and 100 a day. Visitors never see
+                                                the board, and can do nothing else with any board.
+                                            </p>
+                                            {sharedBoards === null ? (
+                                                <p className="m-0 text-xs text-text-faint">Boards are off in this workspace, so there is no board to file leads on.</p>
+                                            ) : (
+                                                <Select
+                                                    aria-label="File leads on"
+                                                    value={selected.lead_board || NO_LEAD_BOARD}
+                                                    onChange={(v) => draft({ lead_board: v === NO_LEAD_BOARD ? '' : v })}
+                                                    options={[
+                                                        { value: NO_LEAD_BOARD, label: 'None' },
+                                                        ...sharedBoards.map((board) => ({ value: board.id, label: board.name })),
+                                                        // A board deleted since: said, so a save is not refused unexplained.
+                                                        ...(selected.lead_board && !sharedBoards.some((b) => b.id === selected.lead_board)
+                                                            ? [{ value: selected.lead_board, label: 'A board that is no longer here' }]
+                                                            : []),
+                                                    ]}
                                                 />
                                             )}
                                         </div>
