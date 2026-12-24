@@ -24,7 +24,6 @@ the file holds only the latest; kept, the card says it. Never a block.
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 
 from core.native_builder import objects as O
@@ -34,7 +33,6 @@ from core.templating import STATE_REF
 #: On the run: a plan went back once for a log it writes over (`events_public.PRIVATE_STATE_PREFIXES`).
 SENT_BACK_KEY = "_log_written_over_sent_back"
 WRITE, READ = "vault_write", "vault_read"
-_WHOLE = re.compile(r"\s*\{\{\s*state\.[\w][\w.\-]*\s*\}\}\s*")
 
 
 @dataclass(frozen=True)
@@ -146,7 +144,7 @@ def _a_line(content: object, read_answers: set[str]) -> bool:
     several. One whole value is a whole file; one that holds what was read keeps what was there."""
     text = content if isinstance(content, str) else json.dumps(content, default=str) if content is not None else ""
     refs = STATE_REF.findall(text)
-    if not refs or _WHOLE.fullmatch(text):
+    if not refs or STATE_REF.fullmatch(text.strip()):
         return False
     return not any(r.split(".")[0] in read_answers for r in refs)
 
