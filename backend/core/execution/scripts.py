@@ -75,6 +75,8 @@ _STATE_CLASS = '''class _SynapseState(dict):
 
 #: `read_vault(path)` in a transform (F1227): a Vault file's text, read by the engine before the step ran — the
 #: runner mounts nothing it can rely on (cloud's Lambda mounts no Vault at all), so the files ride in as `state` does.
+#: A path the engine found no file at rides in as None (F1879) and raises FileNotFoundError here, when the code reads
+#: it, so code that starts without the file (a log a later step writes) can catch it.
 _READ_VAULT = '''
 def read_vault(path):
     """A Vault file's text. The path is written out in the code, so the step reads it before it runs."""
@@ -82,11 +84,13 @@ def read_vault(path):
     if key not in _vault_files:
         raise FileNotFoundError(f"read_vault({path!r}): only a path written out in the code is read, as in "
                                 f"read_vault('reports/sales.csv')")
+    if _vault_files[key] is None:
+        raise FileNotFoundError(f"read_vault({path!r}): Not found: {key} (the Vault has no file there yet)")
     return _vault_files[key]
 '''
 
 
-def _transform_head(state: dict[str, Any], files: dict[str, str] | None = None) -> str:
+def _transform_head(state: dict[str, Any], files: dict[str, str | None] | None = None) -> str:
     """What a transform's script runs before the person's code."""
     return (
         f'import json\n{_STATE_CLASS}\nstate = json.loads("""{_embed(state)}""", object_hook=_SynapseState)\n'
@@ -95,9 +99,10 @@ def _transform_head(state: dict[str, Any], files: dict[str, str] | None = None) 
     )
 
 
-def wrap_transform(code: str, state: dict[str, Any], files: dict[str, str] | None = None) -> str:
+def wrap_transform(code: str, state: dict[str, Any], files: dict[str, str | None] | None = None) -> str:
     """A transform step: `state` in, `result` out, printed as JSON. `files`: the Vault files its code names with
-    `read_vault`, by path, read before it runs (F1227)."""
+    `read_vault`, by path, read before it runs (F1227); None for a path with no file, which `read_vault` raises
+    FileNotFoundError for when the code reads it (F1879)."""
     return (
         _transform_head(state, files)
         + code
@@ -106,7 +111,7 @@ def wrap_transform(code: str, state: dict[str, Any], files: dict[str, str] | Non
     )
 
 
-def transform_line_offset(state: dict[str, Any], files: dict[str, str] | None = None) -> int:
+def transform_line_offset(state: dict[str, Any], files: dict[str, str | None] | None = None) -> int:
     """How many script lines come before the person's first: their line N is the
     script's N + this (F407)."""
     return _transform_head(state, files).count("\n")
