@@ -19,9 +19,9 @@ from tests.unit.test_a_new_empty_base_is_said_and_one_here_offered import KEEP, 
 pytestmark = pytest.mark.usefixtures("knowledge_store")
 
 FIND = {"id": "find", "type": "retrieve", "name": "Find the plan", "does": "Searches the office plans",
-        "config": {"retrieve": {"kb_ids": ["Office plans"], "query": "{{ state.input }}"}}, "next": "answer"}
+        "config": {"retrieve": {"kb_ids": ["Office plans"], "query": "{{ state.user_input }}"}}, "next": "answer"}
 ANSWER = {"id": "answer", "type": "agent", "name": "Answer", "does": "Answers the enquiry from what it found",
-          "agent": "Sales desk", "prompt": "Answer {{ state.input }} from {{ state.find }}.", "next": "end"}
+          "agent": "Sales desk", "prompt": "Answer {{ state.user_input }} from {{ state.find }}.", "next": "end"}
 DESK = {"name": "Sales desk", "purpose": "Answers sales enquiries", "knowledge": ["Office plans"], "tools": []}
 EMPTY = "“Office plans” is new and empty: its agents can't answer from it until you add documents to it on the " \
         "Knowledge screen."

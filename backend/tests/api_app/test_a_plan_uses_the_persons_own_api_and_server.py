@@ -209,7 +209,7 @@ class TestThePlansApi:
 
 SERVER_PLAN = {"kind": "create", "title": "Triage tickets", "summary": "Triages new tickets in our tracker.",
                "steps": [{"id": "triage", "type": "agent", "name": "Triage", "does": "Triages the tickets",
-                          "agent": "Triage", "prompt": "Triage {state.input}.", "next": "end"}],
+                          "agent": "Triage", "prompt": "Triage {state.user_input}.", "next": "end"}],
                "agents": [{"name": "Triage", "purpose": "Triages tickets", "servers": ["Tracker"]}],
                "mcp_servers": [{"name": "Tracker", "url": "https://tracker.example/mcp", "connected": True}]}
 
