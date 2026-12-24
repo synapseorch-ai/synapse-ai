@@ -140,6 +140,8 @@ PRIVATE_STATE_PREFIXES = (
     # That a plan went back once for a line of `assumed` saying a thing here is missing
     # (`build_plan.MISSING_SENT_BACK`, F1763).
     "_said_missing_sent_back",
+    # That a plan went back for a rule of the person's it reworded (`persons_rules.SENT_BACK`, F1887).
+    "_persons_rules_sent_back",
     # That a plan went back once for a step reading a tool's whole answer with no fields named
     # (`build_plan.USES_FIELDS_SENT_BACK`, F1705).
     "_uses_fields_sent_back",

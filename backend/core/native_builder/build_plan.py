@@ -31,7 +31,7 @@ from core.builder_registry import register_builder_tool
 from core.log import get_logger
 from core import feature_census
 from core.native_builder import boards_rule, charts, imitation, objects as O, one_writer, own_api, periods
-from core.native_builder import approved_sends, schedule_clock
+from core.native_builder import approved_sends, persons_rules, schedule_clock
 from core.native_builder.change_tools import _caller, _run
 from core.product_tools.approved import PLACEHOLDER
 
@@ -1235,6 +1235,8 @@ async def examine(raw: Any, server_module: Any, *, ws: Workspace | None = None, 
     errors += _widget_left_out(plan, state)
     # A line of `assumed` saying a thing here is missing (F1763): sent back once with what is true.
     errors += await _said_missing(plan, ws, state)
+    # A rule of theirs for what a step writes, reworded or left out (F1887): sent back once, then said on the card.
+    errors += persons_rules.issues(plan, state)
     errors += await _knowledge_parts(plan, ws)
     errors += _knowledge_unread(plan, ws)
     # The person's own server first (F1225): a connected one's name is what its agents' `servers` are held to.
@@ -3486,6 +3488,7 @@ async def check_build(args: dict, server_module: Any, events: list[dict]) -> dic
     plan.off += [off_a_path_words(p, arm) for p, arm in parts_off_a_path(plan)]
     # The start they asked for that it cannot make, said with why (F1645).
     plan.off += [o for o in start_off(plan) if o not in plan.off]
+    plan.off += [line for line in persons_rules.card_lines(plan, state) if line not in plan.off]
     review = render(plan, agent_names=names)
     if answer.get("outcome") == "replan" and answer.get("refused"):
         # A save refused after the yes (F1295): why it is asked again, in the save's own words.
