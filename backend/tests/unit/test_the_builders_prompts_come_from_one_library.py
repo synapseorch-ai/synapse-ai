@@ -243,7 +243,9 @@ from core.native_builder import prompt_lint, seed
 #: a field, 231d9c8e… (on F1754's 2ecce51d).
 #: F1863: the maker's prompt says `import_openapi` reads a spec by its URL or Vault path itself, and that a spec it
 #: can't read is a `cannot`, never a tool that fetches it, 8aaba724… (on F1828's 231d9c8e).
-BUNDLE_SHA256 = "8aaba724ea32ad0b8ee37aa8a9a65622512f34d8d3a1daf8ca99f748990ec7e7"
+#: F1886: the step that stops a build the plan has no room for ends the run with the host's reason, and the closing step
+#: only it led to is gone, fa9b7c7b… (on F1863's 8aaba724).
+BUNDLE_SHA256 = "fa9b7c7bfce26c8c8368c0faeea0d680a5acc4e0f30cf7f2e3969ac696c50fd5"
 
 
 def _sha(definitions) -> str:
