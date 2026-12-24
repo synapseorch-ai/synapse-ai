@@ -44,7 +44,8 @@ LINE = ('step send: it sends {{state.draft.to}}, {{state.draft.subject}}, {{stat
         "they asked not to see it, keep the step as they asked: the card says so.")
 #: Words a send-back never uses: it says what would happen and how to show it, never that the plan must (F1754).
 RULE_WORDS = ("must", "cannot", "can't", "never saw", "not allowed", "required", "has to")
-CARD = '"Check the reply" is approved without showing who it goes to, the subject and the text "Send the reply" sends.'
+CARD = ('"Check the reply" asks for a yes without showing who it goes to, the subject or the text that "Send the reply" '
+        "sends after it.")
 
 
 @pytest.fixture(autouse=True)

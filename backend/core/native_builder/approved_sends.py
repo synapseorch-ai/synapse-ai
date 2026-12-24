@@ -11,20 +11,32 @@ The shape: a Human step, then, through decisions only (if_else, switch, evaluato
 tool takes an address (an input named or described as a recipient, an email or a phone) and does more than read. A
 tool that only reads (a look-up by email) sends to no one, as `grounded` does not hold a read's links. Its lines name
 only what the Human step showed: no mapping is guessed, the planner knows its own fields.
+
+A write inside the workspace (the Vault, a board, an agent's memory: `INSIDE`) sends nothing to anyone either, so no
+rule here holds an approval to it, and the walk from an approval goes on past it as it goes past a decision (F1881):
+a log line "noted as declined" is not what the person approves; the email after the same approval is.
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
+from core.boards import TOOL_NAMES as BOARD_TOOLS
 from core.native_builder import objects as O
+from core.orchestration.state_reads import tool_part
 from core.templating import STATE_REF
 
 #: Said once a run: the shape is sent back once, then said on the card.
 SAID = "_approved_send_said"
 #: The steps a person's answer leads on through to the step it decides.
 _DECIDES = ("if_else", "switch", "evaluator")
+#: Our own tools that write only inside this workspace (F1881): the Vault's files, a board's cards, an agent's memory.
+#: A step on one sends nothing to anyone, so it is never the send an approval is held to, and a walk from an approval
+#: goes on past it. By the name the plan gives it: this picks which step an approval's words are held to, never
+#: whether a step asks first, which `builder_guard.inside_workspace` decides from where the tool came from.
+INSIDE = frozenset({"vault_create", "vault_write", "vault_patch", "vault_delete", *BOARD_TOOLS, "remember",
+                    "forget_memory"})
 _ADDRESS_NAME = re.compile(r"^(to|cc|bcc|recipients?|e-?mails?|e-?mail_address(es)?|\w+_e-?mails?|phone(_number)?|"
                            r"\w+_phone(_number)?|mobile|whatsapp)$", re.I)
 _ADDRESS_SAID = re.compile(r"\b(e-?mail address(es)?|recipients?|phone number|mobile number|who it goes to)\b", re.I)
@@ -74,8 +86,15 @@ def address_input(schema: Any) -> str | None:
     return None
 
 
-def _after_approvals(steps: list[O.Step]) -> list[tuple[O.Step, O.Step]]:
-    """Each (Human step, Tool step a model fills) where the second follows the first through decisions only."""
+def _inside(step: O.Step) -> bool:
+    """A Tool step on one of our own tools that writes only inside this workspace (`INSIDE`, F1881)."""
+    return step.type == "tool" and tool_part(step.tool or "") in INSIDE
+
+
+def _after(steps: list[O.Step], picks: Callable[[O.Step], bool]) -> list[tuple[O.Step, O.Step]]:
+    """Each (Human step, step `picks` holds) where the second follows the first through decisions, and through writes
+    inside the workspace (F1881), only: a log line written between the approval and the send changes neither what was
+    shown nor what goes out."""
     by_id = {s.id: s for s in steps}
     pairs = []
     for h in steps:
@@ -89,11 +108,16 @@ def _after_approvals(steps: list[O.Step]) -> list[tuple[O.Step, O.Step]]:
                 continue
             seen.add(sid)
             s = by_id[sid]
-            if s.type in _DECIDES:
+            if s.type in _DECIDES or _inside(s):
                 todo += [n for n in (s.next, *(s.branches or {}).values()) if n]
-            elif O.fills_in(s) and s.tool:
+            elif picks(s):
                 pairs.append((h, s))
     return pairs
+
+
+def _after_approvals(steps: list[O.Step]) -> list[tuple[O.Step, O.Step]]:
+    """Each (Human step, Tool step a model fills) where the second follows the first (`_after`)."""
+    return _after(steps, lambda s: O.fills_in(s) and bool(s.tool))
 
 
 def _workflows(plan: O.Plan) -> list[list[O.Step]]:
@@ -170,25 +194,9 @@ class EmptyStart:
 
 
 def _set_after_approvals(steps: list[O.Step]) -> list[tuple[O.Step, O.Step]]:
-    """Each (Human step, Tool step with its inputs set) where the second follows the first through decisions only."""
-    by_id = {s.id: s for s in steps}
-    pairs = []
-    for h in steps:
-        if h.type != "human":
-            continue
-        seen: set[str] = set()
-        todo = [n for n in (h.next, *(h.branches or {}).values()) if n]
-        while todo:
-            sid = todo.pop()
-            if sid in seen or sid not in by_id:
-                continue
-            seen.add(sid)
-            s = by_id[sid]
-            if s.type in _DECIDES:
-                todo += [n for n in (s.next, *(s.branches or {}).values()) if n]
-            elif s.type == "tool" and s.tool and isinstance((s.config or {}).get("tool_arguments"), dict):
-                pairs.append((h, s))
-    return pairs
+    """Each (Human step, Tool step with its inputs set) where the second follows the first (`_after`)."""
+    return _after(steps, lambda s: s.type == "tool" and bool(s.tool)
+                  and isinstance((s.config or {}).get("tool_arguments"), dict))
 
 
 async def empty_starts(plan: O.Plan, ws: Any, server_module: Any) -> list[EmptyStart]:
@@ -228,7 +236,8 @@ async def empty_starts(plan: O.Plan, ws: Any, server_module: Any) -> list[EmptyS
 # it. The person may have asked not to see it; then the plan keeps the step as they asked, and the card says so. The
 # words never say the plan must: a planner read "so the person would approve what they never saw" as an order, moved
 # the draft onto an approval the person had asked to keep bare, and told them it was a rule. An id is not a thing a
-# person approves.
+# person approves. A write inside the workspace is not a send (F1881, `INSIDE`); a send whose tool is not here yet is
+# read from its own inputs, as one that names who it goes to.
 
 #: Said once a run, as `SAID` is.
 UNSHOWN_SAID = "_unshown_send_said"
@@ -255,9 +264,11 @@ class Unshown:
                 "it, keep the step as they asked: the card says so.")
 
     def card(self) -> str:
+        """The approval, what it does not show, then the step that sends it (F1881): with the send's name last after
+        what is missing, "is approved without showing the content X sends" read as one run-on phrase."""
         said = ["who it goes to" if i == self.address else f"the {i.replace('_', ' ')}" for i in self.inputs]
-        listed = said[0] if len(said) == 1 else f"{', '.join(said[:-1])} and {said[-1]}"
-        return f'"{self.approval.name}" is approved without showing {listed} "{self.send.name}" sends.'
+        listed = said[0] if len(said) == 1 else f"{', '.join(said[:-1])} or {said[-1]}"
+        return f'"{self.approval.name}" asks for a yes without showing {listed} that "{self.send.name}" sends after it.'
 
 
 def _says_something(name: str, prop: Any) -> bool:
@@ -271,22 +282,33 @@ def _says_something(name: str, prop: Any) -> bool:
 
 async def unshown_in(plan: O.Plan, ws: Any, server_module: Any) -> list[Unshown]:
     """Every send after an approval, its inputs set, that sends a value from an earlier step its approval never
-    shows: never a tool that only reads, never what the person answered on the approval itself."""
+    shows: never a tool that only reads, never a write inside the workspace, never what the person answered on the
+    approval itself."""
     import json
 
     out: list[Unshown] = []
     for steps in _workflows(plan):
         for h, s in _set_after_approvals(list(steps)):
             schema, reads = await _what_it_takes(s.tool or "", plan, ws, server_module)
-            if reads or not isinstance(schema, dict):
+            if reads:
                 continue
-            props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
-            address = address_input(schema)
+            arguments = (s.config or {}).get("tool_arguments", {})
+            if isinstance(schema, dict):
+                props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+                address = address_input(schema)
+            else:
+                # A tool not here yet (an app connected after the yes): what it takes is read from the step's own
+                # inputs, and it is held as a send only where one of them names who it goes to (F1881). Skipped, the
+                # email after an approval went unnamed while the Vault log beside it was named.
+                props = {}
+                address = next((str(n) for n in arguments if _ADDRESS_NAME.match(str(n))), None)
+                if address is None:
+                    continue
             own = {h.id, str((h.config or {}).get("output_key") or h.id)}
             shown = _shown(h)
             refs: list[str] = []
             inputs: list[str] = []
-            for name, value in (s.config or {}).get("tool_arguments", {}).items():
+            for name, value in arguments.items():
                 if name != address and not _says_something(name, props.get(name)):
                     continue
                 for ref in STATE_REF.findall(json.dumps(value, default=str)):
