@@ -251,6 +251,18 @@ class TestAFileWhoseNamesMayBeDataSaysNone:
     def test_an_object_keyed_by_its_values_gives_none_of_its_keys_and_its_values_are_still_read(self, text):
         assert practice_run.names_of("plans.json", text) == {"keys": ["plan"]}
 
+    @pytest.mark.parametrize("text, names", [
+        ({"Riya": 12, "Bo": 9}, None),
+        ({"Riya": {"plan": "gold"}}, {"keys": ["plan"]}),
+        ({"Riya": {"plan": "gold", "city": "Madurai"}, "Bo": {"plan": "silver"}}, {"keys": ["plan", "city"]}),
+        ([{"Riya": 3}, {"Bo": 4}], None),
+    ])
+    def test_one_word_keys_with_no_sign_of_being_names_are_data(self, text, names):
+        """A person's first name is written just as a key is: only common names of fields are taken for names."""
+        made = str(practice_run._file_shape("people.json", json.dumps(text)))
+        assert practice_run.names_of("people.json", json.dumps(text)) == names
+        assert "Riya" not in made and "Bo" not in made
+
     @pytest.mark.parametrize("path,text,names", [
         ("quotes.csv", "quote,customer,email,quoted,price,sent,status\nQ-1,A,a@example.com,x,$1,2031-01-01,open\n",
          {"columns": ["quote", "customer", "email", "quoted", "price", "sent", "status"]}),
