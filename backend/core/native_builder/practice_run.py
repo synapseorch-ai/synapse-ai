@@ -16,6 +16,7 @@ Here the plan runs once, with no model, no tool, no network and nothing stored:
   the host runtime, runs nothing here, and that step is said as not practised. A Vault file its code reads is the
   value an earlier step of the plan wrote there, or one with the shape (columns, keys and their types) of the file
   the workspace has, rows made up: never its contents;
+- a Tool step that reads a Vault file the workspace has (`vault_read`) answers with that file's shape too (F1878);
 - each way through an If/Else, a Switch and an Evaluator runs once, to the caps.
 
 What it finds is only a read of what a made-up value lacks: a key or field not there, a list that is not one, a value
@@ -24,6 +25,11 @@ of made-up text) says nothing, as made-up values can't stand in for real ones. P
 is not one (F1867): a run starts with its message in words, so that is a guess at its shape unless the person said
 the message is JSON, and it goes back. A finding about a value an MCP server's
 declaration made is a note, as that declaration may be wrong (F1620's rule).
+
+A read of a column or key a Vault file the workspace has doesn't have is one too (F1878), and is found however the
+code meets it: one it stops on, one it catches and goes on from (inside a `try` that passes over the failure, every
+row is skipped and the run says nothing), and one made-up rows never reach, behind a check of a value, found in the
+code itself. What goes back names the file's real columns or keys: names only, never a row's values.
 """
 from __future__ import annotations
 
@@ -101,10 +107,58 @@ class _Off(Exception):
 
 @dataclass
 class CodeRun:
-    """What a Transform's practice run gave: its result, or the last line of what it raised."""
+    """What a Transform's practice run gave: its result, or the last line of what it raised; and, where the run was
+    watched, each `[key]` read of a row or object that lacked the key, with the keys it had (F1878)."""
 
     result: Any = None
     error: str | None = None
+    missed: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
+
+
+#: How a watched run says a `[key]` read that found no such key (F1878): one line on its stderr each.
+_MISS = "#synapse-practice-miss# "
+#: What a watched run runs before the step's code, after the wrapper's own head (`json`, `_SynapseState`): each `[key]`
+#: read of a CSV row (`csv.DictReader`), a JSON object (`json.loads`) or a value from `state` that lacks the key is
+#: said, with the keys it had, even when the code catches the KeyError; it still raises as it would. Only where a Vault
+#: file the workspace has is in the practice: a read code catches is how a guessed column skips every row in silence.
+#: A `.get` with its default is not a miss: it says what it does when the key is absent.
+_WATCH = (
+    "import csv as _practice_csv, sys as _practice_sys\n"
+    "_practice_seen = set()\n"
+    "def _practice_missing(self, key):\n"
+    "    seen = (str(key), tuple(sorted(map(str, self))))\n"
+    "    if seen not in _practice_seen and len(_practice_seen) < 50:\n"
+    "        _practice_seen.add(seen)\n"
+    f"        _practice_sys.stderr.write({_MISS!r} + json.dumps([seen[0], list(seen[1])]) + '\\n')\n"
+    "    raise KeyError(key)\n"
+    "class _PracticeRow(dict):\n"
+    "    __missing__ = _practice_missing\n"
+    "_SynapseState.__missing__ = _practice_missing\n"
+    "_practice_next = _practice_csv.DictReader.__next__\n"
+    "_practice_csv.DictReader.__next__ = lambda self: _PracticeRow(_practice_next(self))\n"
+    "_practice_loads = json.loads\n"
+    "def _practice_json_loads(s, *args, **kwargs):\n"
+    "    if not args and all(kwargs.get(k) is None for k in ('cls', 'object_hook', 'object_pairs_hook')):\n"
+    "        kwargs['object_hook'] = _PracticeRow\n"
+    "    return _practice_loads(s, *args, **kwargs)\n"
+    "json.loads = _practice_json_loads\n"
+)
+
+
+def _misses_in(stderr: str) -> tuple[str, list[tuple[str, tuple[str, ...]]]]:
+    """(stderr without a watched run's miss lines, the misses they said)."""
+    kept: list[str] = []
+    missed: list[tuple[str, tuple[str, ...]]] = []
+    for line in (stderr or "").splitlines(keepends=True):
+        if not line.startswith(_MISS):
+            kept.append(line)
+            continue
+        try:
+            key, keys = json.loads(line[len(_MISS):])
+            missed.append((str(key), tuple(str(k) for k in keys)))
+        except (ValueError, TypeError):
+            continue  # a line cut short by the runner's cap says nothing
+    return "".join(kept), missed
 
 
 #: The code runner a practice's Transforms run in (a `core.execution` runner), `OFF` for none, or None for the one
@@ -121,7 +175,9 @@ def set_runner(runner: Any) -> None:
     _runner = runner
 
 
-async def _run_code(code: str, state: dict, files: dict, seconds: int) -> CodeRun:
+async def _run_code(code: str, state: dict, files: dict, seconds: int, watch: bool = False) -> CodeRun:
+    """Run a Transform's code once, with no network. `watch`: each `[key]` read that finds no such key is said too
+    (`_WATCH`, F1878), the step's own lines numbered as without it."""
     import os
 
     from core.execution import DockerUnavailable, ExecRequest, ExecUnsupported, Network, get_runner, wrap_transform
@@ -131,24 +187,27 @@ async def _run_code(code: str, state: dict, files: dict, seconds: int) -> CodeRu
         raise _Off()
     if _runner is None and os.environ.get("SYNAPSE_TRANSFORM_RUNTIME", "").strip().lower() == "host":
         raise NotPractised("code here runs on this computer, which can't be kept off the network")
+    prefix = _WATCH if watch else ""
     try:
         result = await (_runner or get_runner()).run(ExecRequest(
-            code=wrap_transform(code, state, files), network=Network.NONE, timeout_s=seconds, vault_path=None,
-            max_stdout=1_000_000))
+            code=wrap_transform(prefix + code, state, files), network=Network.NONE, timeout_s=seconds,
+            vault_path=None, max_stdout=1_000_000, max_stderr=200_000))
     except ExecUnsupported:
         raise NotPractised("this install can't run code with no network") from None
     except DockerUnavailable:
         raise NotPractised("Docker isn't running here") from None
+    stderr, missed = _misses_in(result.stderr)
     if result.timed_out:
-        return CodeRun(error=None)
+        return CodeRun(error=None, missed=missed)
     if result.exit_code != 0:
-        said = transform_failure(result.stderr, code, transform_line_offset(state, files), result.exit_code)
-        raised = _raised(result.stderr)
-        return CodeRun(error=f"{raised}\n{said}" if raised else said)
+        said = transform_failure(stderr, code, transform_line_offset(state, files) + prefix.count("\n"),
+                                 result.exit_code)
+        raised = _raised(stderr)
+        return CodeRun(error=f"{raised}\n{said}" if raised else said, missed=missed)
     try:
-        return CodeRun(result=json.loads(result.stdout).get("result"))
+        return CodeRun(result=json.loads(result.stdout).get("result"), missed=missed)
     except (ValueError, AttributeError):
-        return CodeRun(result=result.stdout.strip() or None)
+        return CodeRun(result=result.stdout.strip() or None, missed=missed)
 
 
 def _raised(stderr: str) -> str:
@@ -263,6 +322,302 @@ def _made_like(value: Any, sample: Callable) -> Any:
     return "example text"
 
 
+# ── a Vault file the workspace has, by its names (F1878) ─────────────────────────────────────────────────────────
+
+#: How many of a file's names are kept, and said, at most; and how long one name may be.
+MAX_NAMES = 60
+_NAME_CHARS = 80
+
+
+@dataclass(frozen=True)
+class _Shape:
+    """A Vault file the workspace has, as the practice uses it: its text with made-up rows (`_file_shape`), a CSV's
+    columns or every key a JSON file's objects have (`names`), and the key sets of the made-up rows or objects code
+    meets (`rows`). Names only: never a row's values."""
+
+    path: str
+    text: str
+    csv: bool
+    names: tuple[str, ...]
+    rows: frozenset
+
+
+def _shape_of(path: str, text: str) -> _Shape | None:
+    """`path`'s file by its shape, or None for a file the practice doesn't read for one (not a CSV or JSON). Never
+    raises."""
+    try:
+        made = _file_shape(path, text)
+        if made is None:
+            return None
+        if path.lower().endswith(".csv"):
+            header = next(csv.reader(io.StringIO(made)), [])
+            return _Shape(path, made, True, tuple(header), frozenset({frozenset(header)}) if header else frozenset())
+        keys: dict[str, None] = {}
+        _keys_in(json.loads(text[:FILE_BYTES]), keys)
+        sets: set[frozenset] = set()
+        _key_sets(json.loads(made), sets)
+        return _Shape(path, made, False, tuple(keys), frozenset(sets))
+    except Exception as exc:  # noqa: BLE001 — a file not read for its shape is a step practised as before
+        # Its kind only: a parse error's words could quote the file.
+        _log.debug("practice: %s not read for its shape: %s", path, type(exc).__name__)
+        return None
+
+
+def _keys_in(value: Any, out: dict[str, None], depth: int = 0) -> None:
+    """Every key `value`'s objects have, at any depth, in the order met: a key only some items have is one too."""
+    if depth > 20 or len(out) >= 500:
+        return
+    if isinstance(value, dict):
+        for k, v in value.items():
+            out.setdefault(str(k), None)
+            _keys_in(v, out, depth + 1)
+    elif isinstance(value, list):
+        for v in value:
+            _keys_in(v, out, depth + 1)
+
+
+def _key_sets(value: Any, out: set[frozenset]) -> None:
+    if isinstance(value, dict):
+        if value:
+            out.add(frozenset(str(k) for k in value))
+        for v in value.values():
+            _key_sets(v, out)
+    elif isinstance(value, list):
+        for v in value:
+            _key_sets(v, out)
+
+
+def names_of(path: str, text: str) -> dict[str, list[str]] | None:
+    """A Vault file's names, for the planner before it plans (F1878): a CSV's `columns`, a JSON file's `keys`; None
+    for any other file. Names only, never a row's values."""
+    shape = _shape_of(path, text)
+    if shape is None or not shape.names:
+        return None
+    return {"columns" if shape.csv else "keys": [n[:_NAME_CHARS] for n in shape.names[:MAX_NAMES]]}
+
+
+def _names_said(names: Any, most: int = MAX_NAMES) -> str:
+    names = [" ".join(str(n).split())[:_NAME_CHARS] for n in names]
+    said = ", ".join(f"`{n}`" for n in names[:most])
+    return said + (f" and {len(names) - most} more" if len(names) > most else "")
+
+
+def _guessed_said(shape: _Shape, keys: list[str]) -> str:
+    """What goes back of the columns or keys code reads from `shape`'s file that it doesn't have."""
+    fails = "Those reads fail" if len(keys) > 1 else "That read fails"
+    then = "the run stops there, or, where the code catches the failure, goes on without a word"
+    if shape.csv:
+        some = "such columns" if len(keys) > 1 else "such column"
+        return (f"its code reads {_names_said(keys, 8)} from the rows of {shape.path}, and the file has no {some}: "
+                f"its columns are {_names_said(shape.names)}. {fails} on every row: {then}")
+    some = "such keys" if len(keys) > 1 else "such key"
+    return (f"its code reads {_names_said(keys, 8)} from {shape.path}, and the file's objects have no {some}: its "
+            f"keys are {_names_said(shape.names)}. {fails} every time: {then}")
+
+
+def _bare(name: str) -> str:
+    return name.lstrip("\ufeff")
+
+
+def _missed(raw: list[tuple[str, tuple[str, ...]]], shapes: dict[str, _Shape]) -> list[tuple[_Shape, str]]:
+    """The watched run's misses that are reads of a Vault file's rows or objects (their keys are exactly a made-up
+    row's) of a name the file has nowhere: `(its file, the name)`."""
+    out: list[tuple[_Shape, str]] = []
+    for key, keys in raw:
+        have = frozenset(keys)
+        for shape in shapes.values():
+            if have in shape.rows and _bare(key) not in {_bare(n) for n in shape.names} and (shape, key) not in out:
+                out.append((shape, key))
+    return out
+
+
+def _key_error(raised: str) -> str | None:
+    """The key a `KeyError: 'name'` names."""
+    m = re.match(r"""^KeyError: (['"])(.*)\1$""", raised)
+    return m.group(2) if m else None
+
+
+#: What a CSV row source takes beyond its text that changes its columns: code naming its own, or another dialect.
+_RENAMES = frozenset({"fieldnames", "dialect", "restkey", "delimiter", None})
+#: Calls that hand back the rows they are given, in some order or part.
+_KEEPS_ROWS = frozenset({"list", "sorted", "reversed", "tuple", "iter"})
+
+
+def _state_read(node: Any) -> str | None:
+    """The key a node reads straight out of `state`: `state.k`, `state['k']`, `state.get('k')`."""
+    import ast
+
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "state":
+        return node.attr
+    if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id == "state" \
+            and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
+        return node.slice.value
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get" \
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == "state" and node.args \
+            and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+        return node.args[0].value
+    return None
+
+
+def _guessed_columns(code: str, files: dict[str, _Shape], keys: dict[str, _Shape]) -> dict[str, list[str]]:
+    """The columns code reads from a Vault CSV's rows that the file doesn't have, found in the code itself (F1878): a
+    read made-up rows never reach (behind a check of a value they never have) is judged too. `files`: the CSVs its
+    `read_vault` reads, by path; `keys`: the state keys holding a Tool step's read of one.
+
+    Only rows `csv.DictReader` makes of that file's text (its columns as the file has them) count, read as
+    `row['name']` with the name written out, by a name bound to nothing but such rows. A field the code sets on a row
+    is its own; a row handed to a function of the code's own, or updated whole, is left alone; a header the code
+    renames, or reads in another dialect, leaves the step alone. Names are compared with case and spaces aside, as a
+    header tidied in its text still reads. Never raises."""
+    import ast
+
+    shapes = {p: s for p, s in files.items() if s.csv and len(s.names) > 1}
+    by_key = {k: s for k, s in keys.items() if s.csv and len(s.names) > 1}
+    if not shapes and not by_key:
+        return {}
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return {}
+    shapes.update({s.path: s for s in by_key.values()})
+    nodes = list(ast.walk(tree))
+    if any(isinstance(n, ast.Attribute) and n.attr == "fieldnames" and isinstance(n.ctx, ast.Store) for n in nodes):
+        return {}
+
+    text: dict[str, set[str]] = {}
+
+    def text_of(node: Any) -> set[str]:
+        """The files whose text a node holds, or is made from."""
+        out: set[str] = set()
+        for n in ast.walk(node):
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "read_vault" and n.args \
+                    and isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str):
+                path = n.args[0].value.strip().lstrip("/")
+                if path in shapes:
+                    out.add(path)
+            elif (key := _state_read(n)) in by_key:
+                out.add(by_key[key].path)
+            elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
+                out |= text.get(n.id, set())
+        return out
+
+    assigned = [(t.id, n.value) for n in nodes if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value is not None
+                for target in (n.targets if isinstance(n, ast.Assign) else [n.target])
+                for t in ast.walk(target) if isinstance(t, ast.Name)]
+    assigned += [(n.target.id, n.value) for n in nodes if isinstance(n, ast.NamedExpr)]
+    for _ in range(len(assigned) + 1):
+        grew = False
+        for name, value in assigned:
+            got = text_of(value) - text.get(name, set())
+            if got:
+                text.setdefault(name, set()).update(got)
+                grew = True
+        if not grew:
+            break
+
+    lists: dict[str, set[str]] = {}
+
+    def rows_of(node: Any) -> set[str]:
+        """The files whose rows an expression yields, as `csv.DictReader` makes them."""
+        if isinstance(node, ast.Call):
+            fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            if fn == "DictReader":
+                if len(node.args) != 1 or any(kw.arg in _RENAMES and not (
+                        kw.arg == "delimiter" and isinstance(kw.value, ast.Constant) and kw.value.value == ",")
+                        for kw in node.keywords):
+                    return set()
+                return text_of(node.args[0])
+            if fn in _KEEPS_ROWS and node.args:
+                return rows_of(node.args[0])
+            if fn == "filter" and len(node.args) == 2:
+                return rows_of(node.args[1])
+            return set()
+        if isinstance(node, ast.Name):
+            return lists.get(node.id, set())
+        if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice):
+            return rows_of(node.value)
+        if isinstance(node, (ast.ListComp, ast.GeneratorExp)) and len(node.generators) == 1:
+            gen = node.generators[0]
+            if isinstance(node.elt, ast.Name) and isinstance(gen.target, ast.Name) and node.elt.id == gen.target.id:
+                return rows_of(gen.iter)
+        return set()
+
+    def fill(skip: set[str]) -> None:
+        lists.clear()
+        for _ in range(len(assigned) + 1):
+            grew = False
+            for name, value in assigned:
+                got = set() if name in skip else rows_of(value) - lists.get(name, set())
+                if got:
+                    lists.setdefault(name, set()).update(got)
+                    grew = True
+            if not grew:
+                break
+
+    fill(set())
+    # A list name also given anything but rows (another list, a list of new dicts) holds more than the file's rows.
+    mixed = {name for name, value in assigned if not rows_of(value)}
+    mixed |= {n.target.id for n in nodes if isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name)}
+    fill(mixed)
+
+    rows: dict[str, set[str]] = {}
+    row_targets: set[int] = set()
+    for n in nodes:
+        if not isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
+            continue
+        target, got = n.target, rows_of(n.iter)
+        if not got and isinstance(n.iter, ast.Call) and getattr(n.iter.func, "id", "") == "enumerate" \
+                and n.iter.args and isinstance(target, ast.Tuple) and len(target.elts) == 2:
+            got, target = rows_of(n.iter.args[0]), target.elts[1]
+        if got and isinstance(target, ast.Name):
+            rows.setdefault(target.id, set()).update(got)
+            row_targets.add(id(target))
+    if not rows:
+        return {}
+    # A name bound to anything else too is not only a row; neither is one a function of the code's own is handed, or
+    # one updated whole: what it holds is not the file's columns alone.
+    other = {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and id(n) not in row_targets}
+    other |= {n.arg for n in nodes if isinstance(n, ast.arg)}
+    other |= {n.name for n in nodes if isinstance(n, ast.ExceptHandler) and n.name}
+    other |= {(a.asname or a.name).split(".")[0] for n in nodes if isinstance(n, (ast.Import, ast.ImportFrom))
+              for a in n.names}
+    own_functions = {n.name for n in nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    for n in nodes:
+        if not isinstance(n, ast.Call):
+            continue
+        if isinstance(n.func, ast.Name) and n.func.id in own_functions:
+            other |= {a.id for a in n.args if isinstance(a, ast.Name)}
+        if isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name) and n.func.attr == "update":
+            other.add(n.func.value.id)
+    rows = {name: got for name, got in rows.items() if name not in other}
+    own: dict[str, set[str]] = {}
+    for n in nodes:
+        if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and n.value.id in rows \
+                and isinstance(n.slice, ast.Constant) and isinstance(n.slice.value, str) \
+                and isinstance(n.ctx, (ast.Store, ast.Del)):
+            own.setdefault(n.value.id, set()).add(n.slice.value)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "setdefault" \
+                and isinstance(n.func.value, ast.Name) and n.func.value.id in rows and n.args \
+                and isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str):
+            own.setdefault(n.func.value.id, set()).add(n.args[0].value)
+
+    def bare(name: str) -> str:
+        return " ".join(_bare(name).split()).lower()
+
+    out: dict[str, list[str]] = {}
+    for n in nodes:
+        if not (isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load) and isinstance(n.value, ast.Name)
+                and n.value.id in rows and isinstance(n.slice, ast.Constant) and isinstance(n.slice.value, str)):
+            continue
+        key = n.slice.value
+        if key in own.get(n.value.id, set()):
+            continue
+        for path in sorted(rows[n.value.id]):
+            if bare(key) not in {bare(c) for c in shapes[path].names} and key not in out.setdefault(path, []):
+                out[path].append(key)
+    return {p: k for p, k in out.items() if k}
+
+
 # ── one way through ───────────────────────────────────────────────────────────────────────────────────────────────
 
 @dataclass
@@ -274,10 +629,14 @@ class _Way:
     visits: dict[str, int]
     #: The keys whose value a Transform made here: what only the practice knows the shape of.
     made: set[str] = field(default_factory=set)
+    #: The Vault files the workspace has that this way has read, by path (F1878): what a row's keys are judged by.
+    shapes: dict[str, _Shape] = field(default_factory=dict)
+    #: The keys holding a Tool step's read of one of those files, to its path.
+    sources: dict[str, str] = field(default_factory=dict)
 
     def fork(self) -> "_Way":
         return _Way(copy.deepcopy(self.state), set(self.unknown), set(self.mcp), dict(self.files), dict(self.visits),
-                    set(self.made))
+                    set(self.made), dict(self.shapes), dict(self.sources))
 
 
 @dataclass
@@ -312,6 +671,15 @@ class _Run:
         self.follow = follow
         self.message_is_json = message_is_json
         self._code_cache: dict[str, CodeRun | None] = {}
+        self._real_cache: dict[str, _Shape | None] = {}
+
+    async def _real(self, plan: _Plan, path: str) -> _Shape | None:
+        """The workspace's own Vault file at `path` by its shape, read once a practice; None where it has none, or
+        not one the practice reads for a shape (a CSV or JSON file)."""
+        if path not in self._real_cache:
+            text = await plan.vault_text(path)
+            self._real_cache[path] = _shape_of(path, text) if isinstance(text, str) else None
+        return self._real_cache[path]
 
     def _judged(self, plan: _Plan, step: Any) -> bool:
         return plan.readers is None or step.id in plan.readers
@@ -475,6 +843,7 @@ class _Run:
         if not key:
             return
         way.made.discard(key)
+        way.sources.pop(key, None)
         if value is UNKNOWN:
             way.state.pop(key, None)
             way.unknown.add(key)
@@ -504,6 +873,7 @@ class _Run:
 
     async def _tool(self, plan: _Plan, step: Any, way: _Way) -> None:
         from core.orchestration.state_reads import tool_part
+        from core.orchestration.vault_reads import READS as VAULT_READS, _path as vault_read_path
         from core.orchestration.steps import MissingStateRef, render_tool_arguments, tool_argument_refs
 
         args = step.tool_arguments
@@ -520,6 +890,20 @@ class _Run:
             content = rendered.get("content")
             way.files[str(rendered["path"]).lstrip("/")] = (content if isinstance(content, str)
                                                            else json.dumps(content))
+        if name in VAULT_READS:
+            # A Vault file the workspace has, read by its set path and not written earlier on this way (F1878): the
+            # tool's answer as it gives it, `{"path", "content", "size"}`, the content the file's shape, rows made up.
+            # Any other file (one this plan writes first, a path from the run's values, one not there, or plain text)
+            # is practised as before.
+            path = vault_read_path(step.model_dump())
+            shape = await self._real(plan, path) if path and path not in way.files else None
+            if shape is not None:
+                way.shapes[path] = shape
+                self._write(plan, step, way, json.dumps({"path": path, "content": shape.text,
+                                                         "size": len(shape.text)}), typed=True)
+                if step.output_key and step.output_key in way.state:
+                    way.sources[step.output_key] = path
+                return
         made = made_answer(step, plan.answers)
         self._write(plan, step, way, made.value, typed=True, mcp=made.mcp)
 
@@ -528,32 +912,55 @@ class _Run:
 
         code = step.transform_code or ""
         named = set(re.findall(r"[A-Za-z_]\w*", code))
+        paths, unnamed = vault_paths_named(code)
+        # The workspace's own Vault files this step reads (F1878), by `read_vault` or in a Tool step's read it names:
+        # a column read they don't have is found in the code itself first, as made-up rows may never reach it.
+        real = {p: shape for p in paths if p not in way.files and (shape := await self._real(plan, p)) is not None}
+        read = {k: way.shapes[p] for k, p in way.sources.items() if k in named and p in way.shapes}
+        way.shapes.update(real)
+        guessed = _guessed_columns(code, real, read)
+        ran = await self._ran(plan, step, way, code, named, paths, unnamed, real)
+        if ran is not None:
+            for shape, key in _missed(ran.missed, way.shapes):
+                if key not in guessed.setdefault(shape.path, []):
+                    guessed[shape.path].append(key)
+            self._after(plan, step, way, ran, named, {k for keys in guessed.values() for k in keys})
+        for path, keys in guessed.items():
+            if path in way.shapes:
+                self._find(plan, step, _guessed_said(way.shapes[path], keys), way, set())
+
+    async def _ran(self, plan: _Plan, step: Any, way: _Way, code: str, named: set[str], paths: list[str],
+                   unnamed: list[int], real: dict[str, _Shape]) -> CodeRun | None:
+        """The step's code run once on this way's state, or None (its key then unknown) where it isn't run: a value
+        it reads that the practice holds none for, a file it names that isn't there, no runner here."""
         if not code or named & way.unknown:
             self._write(plan, step, way, UNKNOWN, typed=False)
-            return
-        paths, unnamed = vault_paths_named(code)
+            return None
         files: dict[str, str] = {}
         for path in paths:
             text = way.files.get(path)
-            if text is None:
-                text = await plan.vault_text(path)
-                text = _file_shape(path, text) if text is not None else None
+            if text is None and path in real:
+                text = real[path].text
             if text is None:
                 self._write(plan, step, way, UNKNOWN, typed=False)
-                return
+                return None
             files[path] = text
         if unnamed:
             self._write(plan, step, way, UNKNOWN, typed=False)
-            return
+            return None
         state = {k: v for k, v in way.state.items() if not k.startswith("_")}
-        cache = hashlib.sha256(json.dumps([code, state, files], sort_keys=True, default=str).encode()).hexdigest()
+        # Watched where a Vault file the workspace has is in the practice (F1878): a read of its rows that code
+        # catches is said too.
+        watch = bool(way.shapes)
+        cache = hashlib.sha256(json.dumps([code, state, files, watch], sort_keys=True, default=str).encode()
+                               ).hexdigest()
         if cache not in self._code_cache:
             if self.out.transforms >= MAX_TRANSFORMS:
                 raise _Stop()
             self.out.transforms += 1
             seconds = min(int(step.timeout_seconds or TRANSFORM_SECONDS), TRANSFORM_SECONDS)
             try:
-                self._code_cache[cache] = await _run_code(code, state, files, seconds)
+                self._code_cache[cache] = await _run_code(code, state, files, seconds, watch=watch)
             except _Off:
                 self._code_cache[cache] = None
             except NotPractised as why:
@@ -564,12 +971,17 @@ class _Run:
         ran = self._code_cache[cache]
         if ran is None:
             self._write(plan, step, way, UNKNOWN, typed=False)
-            return
+        return ran
+
+    def _after(self, plan: _Plan, step: Any, way: _Way, ran: CodeRun, named: set[str], guessed: set[str]) -> None:
+        """What the step's code gave, written; what it stopped on, found. A stop on a column the file doesn't have is
+        said once, with the file's columns (`guessed`, F1878)."""
         if ran.error is not None:
             raised, _, said = ran.error.partition("\n")
             if _SHAPE_ERRORS.search(raised):
-                self._find(plan, step, f"its code stopped on made-up answers: {said or raised}", way,
-                           named & set(way.state))
+                if _key_error(raised) not in guessed:
+                    self._find(plan, step, f"its code stopped on made-up answers: {said or raised}", way,
+                               named & set(way.state))
             elif _JSON_ERROR.search(raised) and named & _MESSAGE_KEYS and not self.message_is_json:
                 # A run starts with its message in words (F1867): parsing it as JSON is a guess at its shape, not a
                 # value, unless the person said it is JSON. Refund review's first step did, and its first run stopped.

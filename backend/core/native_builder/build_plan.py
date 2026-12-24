@@ -470,6 +470,38 @@ async def _named_services(state: dict, server_module: Any) -> dict[str, str]:
     return out
 
 
+#: What the planner is told of the Vault files the request names (F1878). Names only, never a row's values.
+VAULT_FILES_ARE = ("The Vault files the request names, as they are now, read by code: a CSV's columns, or the keys a "
+                   "JSON file's objects have. A step that reads one reads it by these names, exactly as written here, "
+                   "never by names guessed from the person's words.")
+#: How many of the Vault files a request names are read for the planner, at most.
+MAX_VAULT_FILES = 4
+
+
+async def _named_vault_files(state: dict) -> dict | None:
+    """The Vault files the request names that the workspace has, each by its column or key names (F1878), or None
+    when it names none: a name found as a chat answer finds it (`answer_pack._which`: a path as given, else the one
+    file with that name), read as the practice run reads one (`_vault_shape_text`). A file missing, of another kind
+    (plain text), or a name two files share is left out. Never raises: unread, the pack goes on without it."""
+    from core.native_builder.answer_pack import _names_in, _which
+    from core.native_builder.practice_run import names_of
+
+    files: list[dict] = []
+    try:
+        for name in _names_in(_request_words(state))[: MAX_VAULT_FILES * 2]:
+            if len(files) >= MAX_VAULT_FILES:
+                break
+            path, _ = await _which(name)
+            text = await _vault_shape_text(path) if path else None
+            names = names_of(path, text) if path and text is not None else None
+            if names and all(f["path"] != path for f in files):
+                files.append({"path": path, **names})
+    except Exception as exc:  # noqa: BLE001 — a file unread is a plan without its names, as before F1878
+        _log.warning("the Vault files the request names were not read: %s", exc)
+        return None
+    return {"are": VAULT_FILES_ARE, "files": files} if files else None
+
+
 #: Whose the pack's `tools` are (F1495, D): prod's planner and a Haiku 4.5 run both called `list_tool_servers` from
 #: that list first, refused as no tool of theirs.
 TOOLS_ARE = ("What this workspace's workflows use, by exact name: a plan's steps and agents name them. You call none "
@@ -532,6 +564,10 @@ async def read_plan_context(args: dict, server_module: Any, events: list[dict]) 
     # The sites the message names, read through the guarded read once a conversation (D340 B, D2): typed facts, never
     # the page. Always present, empty when it names none.
     pack["named_sites"] = await _named_sites(state)
+    # The Vault files the request names, by their own column or key names (F1878), so the plan reads them by those
+    # and never by names guessed from the person's words. None named or none here, no key.
+    if vault_files := await _named_vault_files(state):
+        pack["vault_files"] = vault_files
     # Each curl the person pasted this turn, as its tool's facts (F1312a): `from: {curl: n}` names one, and code fills
     # the tool's fields from it; its key is never here, only where it goes.
     if found := curls(state):
@@ -1380,7 +1416,8 @@ async def _practised(plan: O.Plan, ws: Workspace, state: dict) -> tuple[list[str
 
 async def _vault_shape_text(path: str) -> str | None:
     """A Vault file the workspace has, read for the practice run's shape of it (F1619 D3): read here, read-only, as
-    `read_vault` reads it; only its columns or keys and their types are kept, never sent anywhere."""
+    `read_vault` reads it. Only its column or key names and their types are kept: the names may be said to the
+    planner (F1878), a row's values never leave here."""
     import asyncio
 
     from core.vault_tools import _get_text
