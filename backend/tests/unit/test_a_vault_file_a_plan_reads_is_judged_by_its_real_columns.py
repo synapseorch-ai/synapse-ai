@@ -240,6 +240,7 @@ class TestAFileWhoseNamesMayBeDataSaysNone:
         ("people.csv", NO_HEADER),
         ("places.csv", PLACES),
         ("colours.csv", "fit,drop,hem\nslim,long,raw\n"),
+        ("orders.csv", "Acme,active,Order from Ann\nBolt,closed,Order from Bo\n"),
         ("twice.csv", "name,name,status\na,b,c\n"),
         ("gap.csv", "name,,status\na,b,c\n"),
         ("long.csv", "name,What the customer told us when they first called about the job\na,b\n"),

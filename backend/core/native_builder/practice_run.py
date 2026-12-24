@@ -357,6 +357,12 @@ _COLUMN_WORDS = frozenset("""
     description desc summary note notes comment comments message subject body text content source channel campaign
     project task ticket issue assignee reviewer approver approved approval follow followup reminder age gender
     """.split())
+#: What a JSON file's own objects are also commonly made of. Not evidence for a CSV's first row, whose cells may well
+#: be such words as data ("active", "plan").
+_FIELD_WORDS = _COLUMN_WORDS | frozenset("""
+    plan tier data item list result record row entry detail info setting config option version value field file
+    event action active enabled
+    """.split())
 #: A JSON key that is a name: a word, written as code names things.
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,39}")
 
@@ -382,12 +388,17 @@ def _is_header(row: list[str]) -> bool:
 
 def _keyed_by_data(obj: dict) -> bool:
     """Whether an object is a map keyed by its own values (an email, an id, a person's name to their record), whose
-    keys are data: any key that looks like data or isn't a word as code writes one, or two entries or more whose
-    values are all objects with the same keys."""
+    keys are data: any key that looks like data or isn't a word as code writes one, two entries or more whose values
+    are all objects with the same keys, or fewer than half its keys made of common field words. A first name is
+    written just as a key is ({"Riya": 12}), so names need a sign of being names, as a CSV's header does."""
+    if not obj:
+        return False
     if any(not _IDENT.fullmatch(str(k)) or _DATA_CELL.search(str(k)) for k in obj):
         return True
     values = list(obj.values())
-    return len(values) > 1 and all(isinstance(v, dict) for v in values) and len({frozenset(v) for v in values}) == 1
+    if len(values) > 1 and all(isinstance(v, dict) for v in values) and len({frozenset(v) for v in values}) == 1:
+        return True
+    return 2 * sum(1 for k in obj if _words(str(k)) & _FIELD_WORDS) < len(obj)
 
 
 @dataclass(frozen=True)
