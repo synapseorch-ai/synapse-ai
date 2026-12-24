@@ -622,7 +622,8 @@ def _quoted(names: list[str]) -> str:
     return named[0] if len(named) == 1 else ", ".join(named[:-1]) + " and " + named[-1]
 
 
-def _dropped(steps: list[O.Step], gone: list[str]) -> tuple[list[O.Step], list[str]]:
+def _dropped(steps: list[O.Step], gone: list[str],
+             left_out: list[str] | None = None) -> tuple[list[O.Step], list[str]]:
     """`steps` without the Tool steps that call one of `gone`: settled first, so a step that led to a dropped one by
     list order leads where the dropped one led, and the rest of its branch still runs (SAI2's review, 5). A loop or a
     parallel left with nothing in it goes too, with the steps that only fed it (F1426), and the card says each in the
@@ -631,6 +632,8 @@ def _dropped(steps: list[O.Step], gone: list[str]) -> tuple[list[O.Step], list[s
     dropped = {s.id: s for s in steps if s.type == "tool" and s.tool in gone}
     if not dropped:
         return steps, []
+    if left_out is not None:  # the steps that did the act, by name, for the steps after them (F1874)
+        left_out += [s.name for s in dropped.values()]
     emptied: list[O.Step] = []
     while more := [s for s in steps if s.id not in dropped and s.type in ("loop", "parallel") and s.body
                    and all(b in dropped for b in s.body)]:
@@ -683,13 +686,79 @@ def _without(plan: O.Plan, tools: list[str], took_out: list[str] | None = None) 
         return plan
     notes = took_out if took_out is not None else []
     out = plan.model_copy(deep=True)
-    out.steps, said = _dropped(out.steps, gone)
+    left_out: list[str] = []
+    out.steps, said = _dropped(out.steps, gone, left_out)
     notes += said
     out.agents = [a.model_copy(update={"tools": [t for t in a.tools if t not in gone]}) for a in out.agents]
     for w in out.inner_workflows:
-        w.steps, said = _dropped(w.steps, gone)
+        w.steps, said = _dropped(w.steps, gone, left_out)
         notes += said
+    notes += _told_it_never_runs(plan, out, gone, left_out)
     return out
+
+
+def _reached_after(steps: list[O.Step], sources: set[str]) -> set[str]:
+    """The ids of the steps a run reaches after any of `sources`, by `next`, a branch, a container's body (each step
+    of a body after one of them, and the container's own `next` once its body is done)."""
+    steps = O.settled(steps)
+    by_id = {s.id: s for s in steps}
+    owner = {b: s for s in steps if s.type in ("loop", "parallel") for b in s.body or []}
+
+    def onward(s: O.Step) -> list[str]:
+        ids = [s.next, *(s.branches or {}).values(), *(s.body or [])]
+        if (c := owner.get(s.id)) is not None:
+            body = c.body or []
+            ids += [*(body[body.index(s.id) + 1:] if c.type == "loop" else []), c.next]
+        return [i for i in ids if i and i in by_id]
+
+    seen: set[str] = set()
+    todo = [i for src in sources if src in by_id for i in onward(by_id[src])]
+    while todo:
+        sid = todo.pop()
+        if sid in seen:
+            continue
+        seen.add(sid)
+        todo += onward(by_id[sid])
+    return seen - sources
+
+
+def _told_it_never_runs(before: O.Plan, after: O.Plan, gone: list[str], left_out: list[str]) -> list[str]:
+    """Each Agent or LLM step a run reaches after a step "Build without X" left out is told, at the end of its own
+    words, that the step never runs, and the card says which (F1874). Its words were written for a workflow that did
+    it: "The email for this lead was sent. Close its card with result 'Follow-up sent'" closed the card as sent with
+    nothing sent. Code cannot reword them, so the step reads what is true beside them. A workflow step that runs an
+    inner workflow that lost a step counts as one left out, for the steps after it, at any depth."""
+    names = list(dict.fromkeys(left_out))
+    if not names:
+        return []
+    one = len(names) == 1
+    tools = " and ".join(f"`{t}`" for t in gone)
+    line = (f"Built without {tools}: {_quoted(names)} {'is' if one else 'are'} left out of this build, so what "
+            f"{'it' if one else 'they'} would have done has not happened. Where these words say it did, it did not: "
+            f"say and record only what this run did.")
+    pairs = list(zip(after.inner_workflows, before.inner_workflows))
+    lost = {w.title for w, was in pairs if len(w.steps) < len(was.steps)}
+    while more := {w.title for w, _ in pairs if w.title not in lost
+                   and any(s.type == "workflow" and s.workflow in lost for s in w.steps)}:
+        lost |= more
+    told: list[str] = []
+    for steps, was in [(after.steps, before.steps), *((w.steps, was.steps) for w, was in pairs)]:
+        here = {s.id for s in steps}
+        sources = ({s.id for s in was if s.id not in here}
+                   | {s.id for s in steps if s.type == "workflow" and s.workflow in lost})
+        if not sources:
+            continue
+        # Where each left-out step was is read in the workflow as it was; only the steps still in it are told.
+        reached = _reached_after(was, sources) & here
+        for i, s in enumerate(steps):
+            if s.id in reached and s.type in ("agent", "llm") and (s.prompt or "").strip() and line not in s.prompt:
+                steps[i] = s.model_copy(update={"prompt": f"{s.prompt.rstrip()}\n\n{line}"})
+                told.append(s.name)
+    told = list(dict.fromkeys(told))
+    if not told:
+        return []
+    return [f"Without {tools}, {_quoted(names)} never {'runs' if one else 'run'}: I told {_quoted(told)} so, and "
+            f"{'it says' if len(told) == 1 else 'they say'} only what the run did."]
 
 
 #: Words in an answer field's description that say it may hold nothing (F1667), each whole: "the null hypothesis",
