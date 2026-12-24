@@ -1,5 +1,5 @@
 {
- "commit": "7fe6dfa581f39f5497b218cc286e0875804cc3ac",
+ "commit": "91a283e8f8ac1da99853914f6ca11e76ead5fe49",
  "pages": [
   {
    "description": "AI automation without the surprises. Describe a recurring job in plain words, and get a workflow you can read, that runs the same way every time and checks with you before anything goes out.",
@@ -6553,7 +6553,7 @@
     },
     {
      "anchor": "the-plan",
-     "excerpt": "The plan opens with You asked for, your request in its words, and then What it will do: one numbered row per step, coloured by who does the work (a model, logic, or a person). Under them it says when it runs, any cap on a run, the agents it makes, and what a run costs at most. When it applies, the card adds: - New agents' instructions, for each agent it will make: these are covered by your yes. -…",
+     "excerpt": "The plan opens with You asked for, your request in its words, and then What it will do: one numbered row per step, coloured by who does the work (a model, logic, or a person). Under them it says when it runs, any cap on a run, the agents it makes, and about what a run costs in model calls. Since 2.2.11, that is the same estimate Run now shows, as a range: About $0.0028 to $0.03 a run in model…",
      "heading": "The plan"
     },
     {
@@ -6657,7 +6657,7 @@
     },
     {
      "anchor": "running-from-the-canvas",
-     "excerpt": "Run now, in the bar at the top, runs the last saved version; the arrow beside it takes an input for the run, which becomes userinput in state. It won't start while the workflow has errors, and while it runs, Run now becomes Stop. Each step lights up as it runs, with what its model calls have cost so far (since 2.2.2), a person needed glows amber, and the run strip at the bottom left says where…",
+     "excerpt": "Run now, in the bar at the top, runs the last saved version; the arrow beside it takes an input for the run, which becomes userinput in state. Since 2.2.11, when a step reads that input and you haven't given one, Run now opens the input box first; Run there goes ahead with or without it. It won't start while the workflow has errors, and while it runs, Run now becomes Stop. Each step lights up as…",
      "heading": "Running from the canvas"
     },
     {
@@ -6770,7 +6770,7 @@
     },
     {
      "anchor": "triggers",
-     "excerpt": "Workflows can be started several ways. From the canvas — click Run now in the bar at the top; the arrow beside it takes an input for the run. A run uses the last saved version, and won't start while the workflow has validation errors. On SynapseOrch Cloud, Run on the Workflows list, for a workflow that declares an input or has an Agent step, asks first: Tell it what to work on. Its steps read…",
+     "excerpt": "Workflows can be started several ways. From the canvas — click Run now in the bar at the top; the arrow beside it takes an input for the run, and since 2.2.11 Run now asks for one itself when a step reads it and there is none. A run uses the last saved version, and won't start while the workflow has validation errors. On SynapseOrch Cloud, Run on the Workflows list, for a workflow that declares…",
      "heading": "Triggers"
     },
     {
