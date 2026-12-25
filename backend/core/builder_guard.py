@@ -682,11 +682,12 @@ def inside_workspace(tool: Any) -> bool:
 def acts(name: str, tool: Any) -> bool:
     """Whether the tool `name`, declared as `tool`, changes something outside this workspace: the plan check's one test
     (`acting_tool`), and a reply's cut where it was written as text (F1523, `react_engine._reply_kept`). The builder's
-    own reads, and a tool nothing provides, do not; anything undeclared does, as the policy treats it (TAG1)."""
+    own reads, a tool nothing provides, and a Python tool whose code only calculates (F1892) do not; anything undeclared
+    does, as the policy treats it (TAG1)."""
     from core.builder_access import READS
     from core.tools import tool_hints
 
-    if name in READS or tool is None or inside_workspace(tool):
+    if name in READS or tool is None or inside_workspace(tool) or getattr(tool, "calculates", False) is True:
         return False
     hints = tool_hints(tool, trusted=getattr(tool, "trusted", True))
     return not (hints.declared and hints.read_only)

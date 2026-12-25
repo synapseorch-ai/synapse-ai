@@ -1967,6 +1967,18 @@ def _code_change_detail(fields: dict, want: dict, live: dict | None) -> str:
     return "\n  ".join(parts)
 
 
+async def _stops_calculating(name: str, live: dict | None, want: dict | None) -> str | None:
+    """What the card says when new code ends what let a tool run unasked (F1892): it only calculated, it may now do
+    more, and these already run it. A workflow built while it was a sum has no approval step before it."""
+    from core.python_tool import only_calculates
+
+    if not only_calculates(live or {}) or only_calculates({**(live or {}), **(want or {})}):
+        return None
+    used = (await _used_by(C.OPS["delete_tool"], name))[0]
+    return (f"until now it only calculated, so nothing asked before running it; its new code can do more than that. "
+            f"Used by {', '.join(used)}: check each has an approval step if it should ask first") if used else None
+
+
 async def _code_change_refusal(name: str, fields: dict, live: dict | None) -> str | None:
     """Why this Python tool's code can't be changed as asked, before the review (F1325): `update_python_tool`'s own
     refusal, in its own words (`python_code_issues`: create_python_tool's draft and the host's plan gate among it)."""
@@ -2465,6 +2477,8 @@ async def _check_change(args: dict, server_module: Any, events: list[dict]) -> d
             made.add(target["name"])
         if op.name == "update_tool" and (used := (await _used_by(C.OPS["delete_tool"], target["id"]))[0]):
             line = f"{line}; used by {', '.join(used)}"
+        if op.name == "update_python_tool" and (said := await _stops_calculating(target["id"], live, want)):
+            line = f"{line}\n  {said}"
         if op.name == "update_python_tool" and (E.is_tested(fields) or {}).get("button"):
             # Tested on the person's press, with the internet, after they read it (Naveen 11-04): the yes waits on it.
             events.append(await _test_this_fix(_run()[0], checked.index(item), target["name"]))
