@@ -264,7 +264,8 @@ class TestSeeHowImBuilt:
         # 86 with the research ask's own route (F1296): step_plan_finish counts only the planner's finishes.
         # 87 with the save's route (F1295): a save refused after the yes goes back to the planner once.
         # 88 with the step that reads the pages a one-off ask names and answers in the chat (F1687).
-        assert legend["step_count"] == 88
+        # 87 since F1886: a build the plan has no room for ends on its own words, and the step after it is out.
+        assert legend["step_count"] == 87
         assert legend["entry_step"] == {"id": "step_turn", "name": "Read the Turn", "type": "tool"}
         assert {r["label"] for r in legend["routes"]} == {"answer", "change", "build", "research"}
         assert all(r["description"] and r["to"] for r in legend["routes"])
@@ -364,8 +365,7 @@ class TestAQuestionGetsAnAnswer:
         assert not [e for e in events if e["type"] == "human_input_required"]
 
     async def test_the_answer_is_the_summary_the_panel_renders(self, client, builder, fake_llm):
-        """`step_answer` writes `summary` and goes straight to the end, bypassing
-        `step_summarize` — the panel renders `final_state.summary`, so the
+        """`step_answer` writes `summary` and goes straight to the end — the panel renders `final_state.summary`, so the
         reporter's own words reach the user rather than a paraphrase of them."""
         fake_llm.script([
             route("answer"),
@@ -377,7 +377,7 @@ class TestAQuestionGetsAnAnswer:
         assert "Four of thirty-seven" in done["final_state"]["summary"]
 
         steps = [e.get("step_name") for e in events if e["type"] == "step_start"]
-        assert "Summarise Result" not in steps
+        assert not [s for s in steps if (s or "").startswith("Say What")], "no closing record after an answer"
 
     async def test_the_reporter_cannot_write(self, builder):
         """The whole safety argument for skipping the gate: the destination has

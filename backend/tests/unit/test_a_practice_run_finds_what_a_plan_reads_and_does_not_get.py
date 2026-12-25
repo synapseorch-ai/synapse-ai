@@ -135,9 +135,9 @@ class TestWhatGoesBack:
         code = ("import csv, io\nrows = list(csv.DictReader(io.StringIO(read_vault('budgets.csv'))))\n"
                 "result = sum(float(r['budget']) for r in rows)")
         found = await _found(_plan(_code(code)))
-        # Its columns are read here, never said: what goes back names the read, the file's own words stay here.
-        assert any("KeyError: 'budget'" in p for p in found.practice), found.practice
-        assert not any("budget_usd" in p for p in found.practice)
+        # What goes back names the read and the file's real columns (F1878); its rows' values stay here.
+        assert any("`budget`" in p and "`budget_usd`" in p for p in found.practice), found.practice
+        assert not any(v in p for p in found.practice for v in ("Porto", "1200", "Lisbon", "980"))
         assert sent and not any(v in c for c in sent for v in ("Porto", "1200", "Lisbon", "980"))
 
 

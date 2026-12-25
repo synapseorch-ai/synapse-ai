@@ -301,7 +301,7 @@ class TestAVisitorHoldsOnlyTheTicked:
         response = await client.post("/api/widget/chat", json={"message": "hi"},
                                      headers={"Authorization": f"Bearer {token}"})
         assert response.status_code == 200, response.text
-        assert seen == [visitor.VisitorScope("widget", frozenset({"peek"}))]
+        assert seen == [visitor.VisitorScope("widget", frozenset({"peek"}), origin=widget["id"])]
         # The request's own context is left as it was found.
         assert visitor.current() is None
 

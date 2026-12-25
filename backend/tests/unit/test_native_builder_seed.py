@@ -115,7 +115,7 @@ class TestTheSchemaSaysWhatTheStepsWrite:
         # The planner finishes on a tool (E2): its Plan is an object. The save (E1) answers in JSON text.
         ("step_plan", "plan_draft", {"finish": "submit_plan", "kind": "create", "title": "t"}),
         ("step_save", "build_saved", '{"outcome": "saved", "made": {}, "effect": ""}'),
-        ("step_plan_full", "final_orch", "STOPPED: the plan is full"),
+        ("step_plan_full", "summary", "Nothing was built. The plan is full."),
     ])
     def test_what_the_build_route_writes_is_not_a_typing_failure(self, step_id, key, value):
         import types
@@ -425,14 +425,14 @@ class TestTheSummaryHasSomethingToName:
 
     def _summarize(self):
         steps = {s["id"]: s for s in bundled_definitions()["orchestration"]["steps"]}
-        return steps["step_summarize"]
+        return steps["step_build_done"]
 
     # F490 (BWA1, D274) replaced the model's summary with the run's own record of its writes, so what F53 asked for
     # — the summary names what was built, never "the orchestration" — now holds by construction, and these say so.
 
     def test_it_prints_the_runs_own_record_not_a_models_recollection(self):
         summarize = self._summarize()
-        assert summarize["type"] == "print" and summarize["print_content"] == "{{ state.run_changes }}"
+        assert summarize["type"] == "print" and summarize["print_content"].startswith("{{ state.run_changes }}")
         assert summarize["output_key"] == "summary"
 
     def test_it_names_what_was_built_by_its_own_name(self):
@@ -601,7 +601,6 @@ class TestWhatWasAskedForIsBuilt:
         # turn it on.
         from core.orchestration import run_writes
 
-        assert self._step("step_summarize")["print_content"] == "{{ state.run_changes }}"
         state: dict = {}
         run_writes.record(state, {"type": "resource_saved", "kind": "schedule", "action": "created", "id": "s1",
                                   "name": "Friday report", "resource": {"enabled": False,
@@ -643,9 +642,9 @@ class TestAFullPlanAndAStoppedBuild:
         assert room["type"] == "if_else"
         assert room["if_true_step_id"] == "step_plan_context"
         full = steps[room["if_false_step_id"]]
-        assert full["type"] == "print" and full["output_key"] == "final_orch"
+        assert full["type"] == "print" and full["output_key"] == "summary", "the key the panel shows (F1886)"
         assert "{{ state.plan_room.reason }}" in full["print_content"]
-        assert full["next_step_id"] == "step_summarize"
+        assert full["next_step_id"] == "step_end", "nothing after it prints over the reason"
         schema = bundled_definitions()["orchestration"]["state_schema"]
         assert schema["plan_room"]["type"] == "dict"
 

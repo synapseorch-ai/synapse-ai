@@ -55,7 +55,7 @@ async def run():
 def _plan(**more) -> dict:
     return {"kind": "create", "title": "Curiosity posts", "summary": "Writes a curiosity post on a topic.",
             "steps": [{"id": "write", "type": "llm", "name": "Write the post", "does": "Writes the post",
-                       "prompt": "Write a curiosity post about {state.input}.", "next": "end"}],
+                       "prompt": "Write a curiosity post about {state.user_input}.", "next": "end"}],
             "eval": EVAL, **more}
 
 

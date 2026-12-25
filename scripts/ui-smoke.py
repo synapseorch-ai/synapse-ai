@@ -3868,6 +3868,59 @@ async def check_runinput(browser) -> str:
 
 
 @check
+async def check_runinputasked(browser) -> str:
+    """Run now asks first when the workflow reads its input and there is none (F1888).
+
+    One press used to start a run with nothing in it. Now it opens the input box, and no run starts until its own Run;
+    once there is an input, one press runs. Read from the run's own POST, at a wide window and a phone's.
+    """
+    seen, problems = [], []
+    for width, height in (WIDE, (390, 844)):
+        oid = f"orch_uismoke_asked_{width}_{int(time.time())}"
+        reads = print_orchestration(oid, "ui-smoke run asks")
+        for step in reads["steps"]:
+            if step["type"] == "print":
+                step["print_content"] = "You said {{ state.user_input }}"
+        api("/api/orchestrations", "POST", reads)
+        ctx = await browser.new_context(viewport={"width": width, "height": height})
+        page = await ctx.new_page()
+        sent: list[str | None] = []
+        page.on("request", lambda r, oid=oid, sent=sent: sent.append(json.loads(r.post_data or "{}").get("message"))
+                if r.method == "POST" and r.url.endswith(f"/api/orchestrations/{oid}/run") else None)
+        try:
+            await page.goto(f"{APP}/workflows?id={oid}", wait_until="domcontentloaded")
+            await page.locator(".react-flow__node").first.wait_for(timeout=30_000)
+            await asyncio.sleep(SETTLE)
+            run = page.get_by_role("button", name="Run now", exact=True)
+            field = page.get_by_role("textbox", name="Initial input for this run")
+            await run.click()
+            await field.wait_for(timeout=5_000)
+            await asyncio.sleep(1)
+            if sent:
+                problems.append(f"{width}: Run now started a run with no input: {sent!r}")
+            if not await field.evaluate("el => el === document.activeElement"):
+                problems.append(f"{width}: the box opened without the cursor in it")
+            box = await field.bounding_box()
+            if not box or box["x"] < 0 or box["x"] + box["width"] > width:
+                problems.append(f"{width}: the box is off the screen: {box}")
+            if shot := os.environ.get("SMOKE_SHOTS"):
+                await page.screenshot(path=f"{shot}/runinputasked-{width}.png")
+            await field.fill("three crates")
+            await field.press("Escape")
+            await run.click()
+            await asyncio.sleep(2.5)
+            if sent != ["three crates"]:
+                problems.append(f"{width}: with an input written, one press sent {sent!r}")
+            seen.append(str(width))
+        finally:
+            await ctx.close()
+            drop_fixture(oid)
+    if problems:
+        raise AssertionError("; ".join(problems))
+    return f"Run now asks for an input the workflow reads, then one press runs with it, at {' and '.join(seen)} px"
+
+
+@check
 async def check_canvasphone(browser) -> str:
     """On a phone the canvas fills the screen and the card is a bottom sheet (D204)."""
     oid = f"orch_uismoke_sheet_{int(time.time())}"

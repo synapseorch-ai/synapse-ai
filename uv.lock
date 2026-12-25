@@ -4830,7 +4830,7 @@ wheels = [
 
 [[package]]
 name = "synapse-orch-ai"
-version = "2.2.9"
+version = "2.2.11"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },

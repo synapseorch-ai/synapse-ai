@@ -148,7 +148,7 @@ class TestTheBuildersDoor:
 def _plan(agent: dict) -> dict:
     return {"kind": "create", "title": "Answer from the help docs", "summary": "Answers questions from the docs.",
             "steps": [{"id": "answer", "type": "agent", "name": "Answer", "does": "Answers the question",
-                       "agent": agent["name"], "prompt": "Answer {state.input}.", "next": "end"}],
+                       "agent": agent["name"], "prompt": "Answer {state.user_input}.", "next": "end"}],
             "agents": [{"purpose": "Answers from the docs", **agent}]}
 
 

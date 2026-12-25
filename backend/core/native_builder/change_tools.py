@@ -143,7 +143,8 @@ SUBMIT = {"type": "function", "function": {
         "{count, steer}; eval_run and eval_cancel {golden_set}; knowledge_edit_document {find: the passage as it "
         "stands, replace: its new text} or {text: a short note's whole new text}; knowledge_settings {language, "
         "visitor_access (opening it to visitors, on its own), budget_monthly_usd | clear_budget}; widget_create {agent, sites, visitor_tools (`all` when the person said all of its tools), greeting, title, accent, theme, "
-        "position, launcher_label, font, header_style, launcher, daily_cap}; widget_update {the same, on}; widget_logo "
+        "position, launcher_label, font, header_style, launcher, daily_cap, lead_board (the shared board, by name, its "
+        "visitors' chats may file a lead on; `none` takes it off)}; widget_update {the same, on}; widget_logo "
         "{path}; channel_connect {platform, agent}; channel_agents {agents, agent}; edit_steps, create "
         "and use_recording {what}; create (an HTTP tool whose address you know: target {kind: tool, name: its "
         "snake_case name}) {description, url with {{ placeholders }} for what it reads, method: GET | POST | PUT | "
@@ -2132,7 +2133,10 @@ async def _check_change(args: dict, server_module: Any, events: list[dict]) -> d
             if await _carries_a_key(dict(o.get("fields") or {}), o.get("says") or ""):
                 return {**base, "outcome": "said", "say": KEY_REFUSAL}
     if one_build:
-        return _to_a_new_workflow(base, ops)
+        # Said to the planner's next pass (F1876): the same planner, told only what the check said, wrote the same
+        # change again three times in one run and the builder gave up. It is told what to send instead.
+        said = " ".join(x for x in (_AS_ONE_PLAN.format(things=_quoted_names(ops)), base.get("say")) if x)
+        return _to_a_new_workflow({**base, "say": said}, ops)
     if len(handoffs) > 1 and len(handoffs) == len(ops):
         # Each goes on as its own route for the rest of the run, so only one can be taken: say them, rather than
         # take the first and drop the rest (the branch review's finding 14).
@@ -2599,6 +2603,20 @@ async def _a_new_thing(base: dict, raw: dict) -> dict:
 #: A person's "all of its tools" for a widget's visitors (F1866): "may use all of its tools", "all its tools".
 _ALL_ITS_TOOLS = re.compile(r"\ball\s+(?:of\s+)?(?:its|their|the\s+(?:agent|assistant)'?s)\s+tools\b|"
                             r"\bevery\s+tool\s+(?:it|the\s+(?:agent|assistant))\s+has\b", re.I)
+
+
+#: What the planner's next pass is told when a change goes to the build route as one build (F1876).
+_AS_ONE_PLAN = ("This came back as one build, not as a change: {things} are new things for one job. Send it as a plan "
+                "with submit_plan (its steps, the agent and the tools it uses, on one card), not as a change.")
+
+
+def _quoted_names(ops: list[dict]) -> str:
+    """The new things a change would make, by name, in the person's words: “A”, “B” and “C”."""
+    names = list(dict.fromkeys(_text((o.get("target") or {}).get("name")) for o in ops if o.get("op") == "create"))
+    named = [f"“{n}”" for n in names if n]
+    if not named:
+        return "these"
+    return named[0] if len(named) == 1 else ", ".join(named[:-1]) + " and " + named[-1]
 
 
 #: What a build's plan makes beside its steps: an agent and its tools (an API's, by its spec; HTTP; Python).

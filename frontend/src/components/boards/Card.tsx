@@ -14,8 +14,8 @@ import { cn } from '@/lib/cn';
 import { VaultText } from './VaultText';
 
 import {
-    FROM_CONTENT_HINT, actorName, dayAndTime, eventLine, heldFor, holderName, provenance, statusLabel, timeLeft,
-    type BoardsApi, type Card, type CardPage,
+    FROM_CONTENT_HINT, FROM_VISITOR_HINT, actorName, dayAndTime, eventLine, fromVisitor, heldFor, holderName, provenance,
+    statusLabel, timeLeft, type BoardsApi, type Card, type CardPage,
 } from './board';
 
 export function FromContent({ plain = false }: { plain?: boolean } = {}) {
@@ -25,6 +25,18 @@ export function FromContent({ plain = false }: { plain?: boolean } = {}) {
         <Hint content={FROM_CONTENT_HINT}>
             <span tabIndex={0} className="inline-flex rounded-sm focus-visible:outline-2 focus-visible:outline-accent">
                 <Badge size="sm" tone="neutral">From content</Badge>
+            </span>
+        </Hint>
+    );
+}
+
+/** A visitor's lead (F1875), said in place of "From content": it is that, and more exactly. */
+export function FromVisitor({ plain = false }: { plain?: boolean } = {}) {
+    if (plain) return <span title={FROM_VISITOR_HINT}><Badge size="sm" tone="neutral">From a visitor</Badge></span>;
+    return (
+        <Hint content={FROM_VISITOR_HINT}>
+            <span tabIndex={0} className="inline-flex rounded-sm focus-visible:outline-2 focus-visible:outline-accent">
+                <Badge size="sm" tone="neutral">From a visitor</Badge>
             </span>
         </Hint>
     );
@@ -111,7 +123,7 @@ export function Sticky({ card, currentRunId, now, dim, draggable, onOpen }: {
                             <span aria-hidden className="size-1.5 rounded-full bg-machine" />{left || 'claimed'}
                         </span>
                     )}
-                    {card.tainted && <FromContent plain />}
+                    {fromVisitor(card) ? <FromVisitor plain /> : card.tainted && <FromContent plain />}
                     {card.status === 'archived' && <Badge size="sm" tone="neutral">Archived</Badge>}
                 </span>
             </button>
@@ -193,7 +205,8 @@ export function CardPanel({ cardId, api, canEdit, currentRunId, onBack, onChange
         ['Created', dayAndTime(card.created_at)],
         ...(card.updated_at ? [['Updated', dayAndTime(card.updated_at)] as [string, React.ReactNode]] : []),
         ...(card.closed_at ? [['Closed', dayAndTime(card.closed_at)] as [string, React.ReactNode]] : []),
-        ...(card.tainted ? [['Content', <FromContent key="c" />] as [string, React.ReactNode]] : []),
+        ...(fromVisitor(card) ? [['Came from', <FromVisitor key="v" />] as [string, React.ReactNode]]
+            : card.tainted ? [['Content', <FromContent key="c" />] as [string, React.ReactNode]] : []),
     ];
 
     return (

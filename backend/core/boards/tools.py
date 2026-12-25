@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 from core.boards import TOOL_NAMES
@@ -217,7 +218,10 @@ async def digest(turn: TurnBoards, *, turns_left: int | None = None) -> Digest:
     this run's cards first and marked. One query (and one more while its own board is still to be made).
 
     On a turn's last two calls (`turns_left` 2, then 1), a turn that has claimed something is told which cards it
-    still holds, first (F582): one more query, only then."""
+    still holds, first (F582): one more query, only then. A visitor's turn is told how to save a lead, and nothing of
+    its board (F1875): no name, no card, no query."""
+    if turn.visitor:
+        return Digest(text=VISITOR_GUIDE, tainted=False)
     await turn.refresh()
     work = [b for b in turn.work() if b.board_id]
     rows = await store.digest_cards([b.board_id for b in work], run_id=turn.run_id, per_board=DIGEST_LINES,
@@ -334,13 +338,55 @@ async def run_tool(name: str, args: dict[str, Any], turn: TurnBoards, *, tainted
     writes is marked so. Never raises: a refusal or a failure is what the model is told."""
     try:
         await renew(turn)
+        if turn.visitor:
+            return await _visitors_add(name, args or {}, turn)
         return await _run(name, args or {}, turn, tainted=tainted)
     except store.BoardError as refusal:
+        if turn.visitor:  # a stranger's turn hears no board's name, size or limit
+            return _refused(VISITOR_NOT_SAVED)
         return _refused(str(refusal))
     except Exception as exc:  # noqa: BLE001 — told to the model, as any tool error is
         logger.warning("board call %s failed: %s", name, exc)
         return Outcome(observation=f"The board could not be reached just now ({type(exc).__name__}). Carry on "
                                    "without it, or try once more.", preview="Board error")
+
+
+#: How a visitor's turn saves a lead (F1875), in place of a digest: nothing of the board itself.
+VISITOR_GUIDE = ("Saving a visitor's details for the team: when the visitor asks to be contacted, or gives their "
+                 "details for a quote or a booking, save them once with board_add: a title such as \"Lead: <name>, "
+                 "<what they need>\", and a body with their name, email, phone, what they need and their own words. "
+                 "Tell them it is saved for the team.")
+#: What a visitor's turn is told (F1875): never the board's name or a card's id.
+VISITOR_SAVED = "Saved for the team."
+VISITOR_ALREADY = ("Not saved again: this conversation has already saved {n} for the team, the most it may. Tell "
+                   "the visitor the team has their details.")
+VISITOR_NOT_SAVED = "Not saved just now. Tell the visitor to contact the team directly."
+#: A visitor's caps: cards a conversation may add (over a week), and a widget's or channel's in a day.
+VISITOR_PER_CONVERSATION = 3
+VISITOR_PER_DAY = 100
+
+
+async def _visitors_add(name: str, args: dict[str, Any], turn: TurnBoards) -> Outcome:
+    """A visitor's board call: `board_add` on its one lead board, always a task and always marked as written from
+    content nobody here typed (F279), within its caps. A repeat of its key is its earlier card, said the same."""
+    if name != "board_add" or not turn.boards:
+        return _refused(VISITOR_NOT_SAVED)
+    board = turn.boards[0]
+    board_id = await turn.ensure(board)
+    key = args.get("key")
+    if key and await store._card_by_key(board_id, store._key(key), turn.actor) is not None:
+        return Outcome(observation=VISITOR_SAVED, preview=VISITOR_SAVED)
+    now = store._now()
+    week = await store.visitor_cards_since(board_id, turn.visitor, now - timedelta(days=7))
+    mine = [by for _, by in week if by.get("session") == turn.actor.session]
+    if len(mine) >= VISITOR_PER_CONVERSATION:
+        text = VISITOR_ALREADY.format(n=len(mine))
+        return Outcome(observation=text, preview="Not saved again")
+    if sum(1 for at, _ in week if at >= now - timedelta(days=1)) >= VISITOR_PER_DAY:
+        return _refused(VISITOR_NOT_SAVED)
+    await store.add_card(board_id, title=args.get("title") or "", body=args.get("body") or "", kind="task",
+                         key=key, by=turn.actor, tainted=True, max_open=turn.max_open)
+    return Outcome(observation=VISITOR_SAVED, preview=VISITOR_SAVED)
 
 
 async def _run(name: str, args: dict[str, Any], turn: TurnBoards, *, tainted: bool) -> Outcome:

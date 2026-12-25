@@ -97,8 +97,14 @@ class TestLeftAsItWas:
     async def test_an_answer_is_never_shortened(self, fake_llm, model):
         answer = f"Here is what I found.\n{FORGED}It is £10.60."
         executed, transcript, said = await _run(fake_llm, answer, model)
-        assert executed == [] and transcript is None
-        assert said == answer
+        if model is None:
+            assert executed == [] and transcript is None
+            assert said == answer
+            return
+        # On a model CLI that writes its calls as text, a reply that writes the engine's own lines made up what a
+        # call returned, so it is no answer (F1883): asked again, and what it made up never reaches the next call.
+        assert executed == [] and said == "done"
+        assert "Here is what I found." in transcript and "19 available" not in transcript and "£10.60" not in transcript
 
     async def test_the_same_words_inside_a_calls_arguments(self, fake_llm, model):
         """A call's JSON holds no line of its own: what it carries is the call's, and the reply is kept whole."""

@@ -965,13 +965,14 @@ _WIDGET_ARGS = {"agent": "agent_id", "sites": "allowed_origins", "visitor_tools"
                 "greeting": "greeting", "title": "title", "accent": "accent", "theme": "theme",
                 "position": "position", "launcher_label": "launcher_label", "font": "font",
                 "header_style": "header_style", "launcher": "launcher", "daily_cap": "daily_message_cap",
-                "on": "enabled"}
+                "on": "enabled", "lead_board": "lead_board"}
 
 #: What each setting is called on the card, in the screen's order.
 _WIDGET_LABELS = {"name": "Name", "agent_id": "Answers as", "allowed_origins": "Sites", "enabled": "On",
                   "visitor_tools": "Visitors may use", "daily_message_cap": "Messages a day", "greeting": "Greeting",
                   "title": "Title", "launcher_label": "Button label", "accent": "Accent", "theme": "Theme",
-                  "position": "Position", "font": "Font", "header_style": "Header", "launcher": "Launcher"}
+                  "position": "Position", "font": "Font", "header_style": "Header", "launcher": "Launcher",
+                  "lead_board": "File leads on"}
 
 #: What a new widget's card always says, set or not.
 _WIDGET_SAID = ("name", "agent_id", "allowed_origins", "enabled", "visitor_tools", "daily_message_cap")
@@ -1003,17 +1004,47 @@ def _widget_changes(args: dict) -> dict:
     return out
 
 
-def _widget_view(widget: dict, agents: dict[str, str], tools: list[dict] | None = None) -> dict:
+def _widget_view(widget: dict, agents: dict[str, str], tools: list[dict] | None = None,
+                 boards: dict[str, str] | None = None) -> dict:
     """A widget's settings as its card says them."""
     from core.chat_widgets import service
 
     seen = service.look(widget)
     tools = tools if tools is not None else [{"name": n} for n in widget.get("visitor_tools") or []]
+    lead = str(widget.get("lead_board") or "")
     return {**{k: seen.get(k) for k in _WIDGET_LABELS},
             "agent_id": agents.get(str(widget.get("agent_id") or ""), widget.get("agent_id") or None),
             "allowed_origins": list(widget.get("allowed_origins") or []) or None,
             "visitor_tools": [t["name"] for t in tools],
-            "daily_message_cap": f"{seen.get('daily_message_cap')}"}
+            "daily_message_cap": f"{seen.get('daily_message_cap')}",
+            "lead_board": (boards or {}).get(lead, lead) or None}
+
+
+#: What a card says of a widget's lead board (F1875): what its visitors may do there, and what they never can.
+_LEAD_LINE = ("Its visitors' chats may add a lead to “{name}”, and do nothing else with any board: each lead a task "
+              "marked as a visitor's, at most 3 a conversation and 100 a day. A visitor never sees the board.")
+
+
+async def _shared_boards() -> dict[str, str]:
+    """This workspace's shared boards, id → name: what a widget may file leads on."""
+    from core.store import boards as _boards
+
+    return {b.id: b.name for b in await _boards.list_boards("shared")}
+
+
+def _lead_board(wanted: str, boards: dict[str, str]) -> str:
+    """The shared board a card's `lead_board` names, by name or id, as its id; "" for none (F1875)."""
+    wanted = str(wanted or "").strip().strip("'\"“”")
+    if not wanted or wanted.casefold() in ("none", "no board", "off"):
+        return ""
+    if wanted in boards:
+        return wanted
+    found = [bid for bid, name in boards.items() if name.casefold() == wanted.casefold()]
+    if not found:
+        names = ", ".join(f"“{n}”" for n in sorted(boards.values()))
+        raise _NotOffered(f"There is no shared board called “{wanted}”"
+                          + (f": name one of {names}." if names else ": make one on the Boards screen first."))
+    return found[0]
 
 
 def _visitor_lines(tools: list[dict]) -> list[str]:
@@ -1055,6 +1086,9 @@ async def _widget(action: str, args: dict) -> dict:
             raise _NotOffered("Say which agent answers on it.")
         agent = await _widget_agent(str(args["agent"]))
         settings = {**_widget_changes(args), "name": name, "agent_id": agent["id"]}
+        boards = await _shared_boards()
+        if "lead_board" in settings:
+            settings["lead_board"] = _lead_board(settings["lead_board"], boards)
         # None unless the person named them: never the agent's whole list (TRI1, F1262). A knowledge base named is its
         # search (F1570).
         tools = await reached(agent["id"], list(settings.get("visitor_tools") or []))
@@ -1068,12 +1102,13 @@ async def _widget(action: str, args: dict) -> dict:
         # What every widget has, and the look the person named; the rest is the screen's default.
         shown = {k: v for k, v in _WIDGET_LABELS.items()
                  if k in _WIDGET_SAID or k in settings}
-        rows = R.changed(None, _widget_view(settings, agents, tools), shown)
+        rows = R.changed(None, _widget_view(settings, agents, tools, boards), shown)
         if not settings.get("allowed_origins"):
             rows.append({"label": "Sites", "before": None, "after": "none yet",
                          "note": "It shows on no site until one is added."})
+        lead = [_LEAD_LINE.format(name=boards[settings["lead_board"]])] if settings.get("lead_board") else []
         return _card(f'Make a website widget "{name}"', rows=rows,
-                     detail="\n".join(_visitor_lines(tools) + ([unread] if unread else [])
+                     detail="\n".join(_visitor_lines(tools) + lead + ([unread] if unread else [])
                                       + ["Its snippet is here once it is made."]),
                      buttons=[await _button("Make it", "create_widget", settings)])
 
@@ -1083,6 +1118,9 @@ async def _widget(action: str, args: dict) -> dict:
         changes = _widget_changes(args)
         if "agent_id" in changes:
             changes["agent_id"] = (await _widget_agent(str(changes["agent_id"])))["id"]
+        boards = await _shared_boards()
+        if "lead_board" in changes:
+            changes["lead_board"] = _lead_board(changes["lead_board"], boards)
         if not changes:
             raise _NotOffered("Say what to change on it.")
         agent_id = str(changes.get("agent_id") or widget.get("agent_id") or "")
@@ -1099,11 +1137,14 @@ async def _widget(action: str, args: dict) -> dict:
         except service.WidgetRefused as exc:
             raise _NotOffered(exc.detail) from None
         labels = {k: v for k, v in _WIDGET_LABELS.items() if k in changes}
-        rows = R.changed(_widget_view(widget, agents), _widget_view(after, agents, tools), labels)
+        rows = R.changed(_widget_view(widget, agents, boards=boards), _widget_view(after, agents, tools, boards),
+                         labels)
         if not rows:
             raise _NotOffered(f'"{name}" is already set that way.')
+        lead = ([_LEAD_LINE.format(name=boards.get(changes["lead_board"], changes["lead_board"]))]
+                if changes.get("lead_board") else [])
         return _card(f'Change the website widget "{name}"', rows=rows,
-                     detail="\n".join(_visitor_lines(tools or []) + ([unread] if unread else [])),
+                     detail="\n".join(_visitor_lines(tools or []) + lead + ([unread] if unread else [])),
                      buttons=[await _button("Save", "update_widget", {"widget_id": widget["id"], **changes})])
     if action == "widget_delete":
         sites = ", ".join(widget.get("allowed_origins") or []) or "no site yet"

@@ -80,10 +80,16 @@ def _get_text(path: str) -> tuple[str | None, str | None]:
     except Exception as exc:  # noqa: BLE001 — reported to the model, not the log
         return None, f"Could not read {path}: {exc}"
     if raw is None:
-        return None, f"Not found: {path}"
+        return None, f"{NOT_FOUND}{path}"
     if len(raw) > _MAX_BYTES:
         return None, f"{path} is {len(raw)} bytes, over the {_MAX_BYTES} limit. {OVER_CAP_WAY_ON}"
     return raw, None
+
+
+#: How `_get_text` begins its answer for a path with no file. A Transform's `read_vault` knows the case by it (F1879):
+#: a file a later step writes is not there yet on a workflow's first run, so that path reaches the code as missing
+#: rather than failing the step before the code runs.
+NOT_FOUND = "Not found: "
 
 
 #: How `_get_text` ends its refusal of a file over `_MAX_BYTES`: the tools' way on. A reader with no `read_file` (the

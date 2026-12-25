@@ -35,7 +35,7 @@ from core.llm_providers import LLMResult, generate_response_ex as llm_generate_r
 from core.model_wait import ModelWait
 from core.secret_scrub import reveal_secrets as _reveal_secrets, scrub_secrets as _scrub_secrets, scrub_secrets_in as _scrub_secrets_in
 from core.answer_filter import AnswerFilter, readable_thought, strip_copied_digest
-from core.tool_call_shapes import calls_in, is_pseudo_format, leading_objects, parallel_calls
+from core.tool_call_shapes import calls_in, is_pseudo_format, leading_objects, parallel_calls, written_calls
 from core.tools import (ALL_TOOLS_TOKEN_BUDGET, OWN_CALLS_LISTED, OWN_CALLS_SECTION, aggregate_all_tools, build_system_prompt,
                         build_volatile_tail, own_calls_note, DEFAULT_TOOLS_BY_TYPE)
 from core import tool_policy as _tool_policy
@@ -78,6 +78,56 @@ def unparsed_nudge(agent: dict | None) -> str:
     """The words after an unparsed reply: as the agent's own definition asks (`parse_retry`), else every agent's as they
     were. The definition decides, never an id, so every copy of an agent is asked alike."""
     return SHORTER_UNPARSED_NUDGE if (agent or {}).get("parse_retry") == "shorter" else UNPARSED_NUDGE
+
+
+#: What an agent is told when its reply was cut at the output limit. Kept word for word for every agent whose definition
+#: does not ask otherwise, as `UNPARSED_NUDGE` is.
+CUT_NUDGE = ("\nSystem: your previous response was cut off at the output limit before it "
+             "finished. Continue from exactly where you stopped. If you were writing a tool "
+             "call, emit the whole call again as valid JSON.\n")
+#: For an agent that asks for a shorter retry (F1885): the whole call again is cut at the same limit again.
+SHORTER_CUT_NUDGE = ("\nSystem: your last reply was cut off at the output limit before its tool call was finished, so "
+                     "that call was not made. Send it again, shorter: the whole call as one valid JSON object, "
+                     '{"tool": "<name>", "arguments": {...}}, with '
+                     "each step's words kept to what it needs.\n")
+
+
+def cut_nudge(agent: dict | None) -> str:
+    """The words after a reply cut at the output limit, decided by the definition as `unparsed_nudge` is."""
+    return SHORTER_CUT_NUDGE if (agent or {}).get("parse_retry") == "shorter" else CUT_NUDGE
+
+
+#: How a model CLI given the agent's tools as text makes a call: the form its prompt teaches (`_build_cli_prompt`).
+CLI_CALL_FORM = '<tool_call>{"tool": "<name>", "arguments": {...}}</tool_call>'
+#: Why a turn ended when its model wrote its calls out again after being told how (F1883), as `final.no_answer` says.
+WRITTEN_CALLS = "written_calls"
+#: What the person reads in its place: the words it wrote claimed results no tool gave.
+WRITTEN_CALLS_SENTENCE = ("I stopped here because I wrote my tool calls out as text instead of making them, even after "
+                          "being told how, so none of them ran and nothing I described has been done. Send your "
+                          "message again, or try another model.")
+#: The run log's line for it.
+WRITTEN_CALLS_STATUS = "Stopped: the model wrote its tool calls out as text again instead of making them"
+
+_WROTE = {
+    "json": "wrote a call whose JSON does not parse{why}",
+    "markup": "wrote `{wrote}`, which calls nothing here",
+    "named": "wrote `{wrote}` with its arguments as text, which calls nothing",
+    "turn": "wrote `{wrote}` itself, which only Synapse writes",
+}
+
+
+def written_calls_note(found: list, agent: dict | None) -> str:
+    """What a model CLI's reply that wrote its calls out is told, once (F1883): what it wrote, that nothing ran, that
+    results come from Synapse alone, and how a call is made. After a call whose JSON did not parse, the agent's own
+    words for that follow (`unparsed_nudge`), so a definition that asks for a shorter retry still gets it."""
+    said = ", and ".join(_WROTE[w.kind].format(wrote=w.wrote, why=f" ({w.why})" if w.why else "") for w in found)
+    line = (f"\nSystem: that reply {said}, so no tool ran, and nothing it says a tool did or returned has happened. "
+            "Tools are called, not written out: Synapse runs a call and writes what it returned into your next turn, "
+            "so never write a result, an observation or a turn yourself.")
+    if any(w.kind == "json" for w in found):
+        return line + unparsed_nudge(agent)
+    return (line + f" To call a tool, reply with one call and stop there: {CLI_CALL_FORM}, its JSON valid. If you "
+            "need no tool, answer in plain words, with no call in them.\n")
 
 
 def _builder_reads() -> frozenset[str]:
@@ -1785,9 +1835,11 @@ async def run_agent_step(
             # The knowledge tools are the agent's by its bases, not its tool
             # list; offered here only over bases open to visitors (above), and
             # still only when the owner ticked them (`allows`).
+            # A board tool is the turn's by its boards: a visitor's only one is its lead board's `board_add`
+            # (F1875), which `allows` admits only with a lead board.
             return _visitor.allows(name) and (
                 "all" in allowed_tools or name in allowed_tools or name in _type_defaults
-                or name in _visitor_mod.ENGINE_TOOLS or name in _kn_names)
+                or name in _visitor_mod.ENGINE_TOOLS or name in _kn_names or name in _board_names)
         all_tools = [t for t in all_tools if _admits(_tool_label(t))]
         ollama_tools = [t for t in ollama_tools if _admits(t.get("function", {}).get("name", ""))]
         tool_schema_map = {n: s for n, s in tool_schema_map.items() if _admits(n)}
@@ -2139,6 +2191,7 @@ async def run_agent_step(
     # the answer is all of them — only the last piece used to be kept, and a long answer lost its start.
     _partial_answer: list[str] = []
     _parse_retries = 0        # consecutive responses that looked like a tool call and were not
+    _written_retries = 0      # replies on a model CLI that wrote their calls out, told once (F1883)
     _reasoning_retries = 0    # replies that were all reasoning, asked for again (F305)
     _page_retries = 0         # final replies that were the page read, asked for again (F1510)
     _retry_effort: str | None = None  # the effort that retry asks with, a step lower, for one call (F863)
@@ -2346,7 +2399,8 @@ async def run_agent_step(
         # what it was offered. For a visitor the guard admits what was offered
         # (`allowed_tools`, already the owner's list) and the engine's own tools
         # — so a ticked name narrows the agent and never grants it (F280).
-        always_allowed = {n for n in always_allowed if n in _visitor_mod.ENGINE_TOOLS}
+        always_allowed = {n for n in always_allowed if n in _visitor_mod.ENGINE_TOOLS
+                          or (n in _board_names and _visitor.allows(n))}  # its lead board's add (F1875)
 
     # name -> declaration, for the annotation-aware policy check below.
     _tool_by_name = {getattr(t, 'name', None) or t.get('function', {}).get('name'): t
@@ -2355,6 +2409,7 @@ async def run_agent_step(
     MAX_PROMPT_CHARS = _budget.prompt_max
     MAX_TRUNCATION_RETRIES = 2
     MAX_PARSE_RETRIES = 1
+    MAX_WRITTEN_RETRIES = 1
     MAX_REASONING_RETRIES = 1
 
     async def _save_failed_turn() -> None:
@@ -3009,7 +3064,13 @@ async def run_agent_step(
                         yield {"type": "reasoning_only", "turn": turn + 1, "retry": _reasoning_retries,
                                "effort": _retry_effort}
                         continue
-                    if not (_thought_only and llm_err.stop_reason == "max_tokens"):
+                    # Cut at the cap with nothing left in it (F1885): the call it was writing never finished, and a
+                    # gateway leaves such a call out. Asked again within the same bound as any cut reply; past it
+                    # there are no words to accept, so it fails, said as an answer that did not fit.
+                    _cut_empty = (isinstance(llm_err, EmptyAnswer) and not _thought_only
+                                  and llm_err.stop_reason == "max_tokens"
+                                  and _truncation_retries < MAX_TRUNCATION_RETRIES and turn + 1 < max_turns)
+                    if not (_cut_empty or (_thought_only and llm_err.stop_reason == "max_tokens")):
                         _llm_duration = round(time.time() - _llm_start, 1)
                         error_msg = f"LLM Error ({_llm_duration}s): {llm_err}"
                         _log.warning(f"❌ {error_msg}")
@@ -3027,7 +3088,8 @@ async def run_agent_step(
                         if isinstance(llm_err, LLMError):
                             raise
                         raise LLMError(str(llm_err)) from llm_err
-                    # Cut off at the output cap while still thinking: not a
+                    # Cut off at the output cap while still thinking, or
+                    # before its first call was finished: not a
                     # failure but a truncated reply, which the check below asks
                     # the model to continue — as it did when this came back as
                     # text.
@@ -3079,9 +3141,7 @@ async def run_agent_step(
                     _log.warning(f"⚠️ Response hit the output limit (retry {_truncation_retries}/{MAX_TRUNCATION_RETRIES})")
                     current_context_text += (
                         f"\n[Turn {turn + 1} — Partial]\n{llm_output}\n"
-                        "\nSystem: your previous response was cut off at the output limit before it "
-                        "finished. Continue from exactly where you stopped. If you were writing a tool "
-                        "call, emit the whole call again as valid JSON.\n"
+                        + cut_nudge(active_agent)
                     )
                     if _cut_is_words and _answer_filter is not None:
                         # A cut answer's start is kept (F1273), so it stays shown: what the filter held goes out,
@@ -3217,6 +3277,43 @@ async def run_agent_step(
                 continue
 
             if not tool_calls:
+                # ── A call written out on a model CLI is not an answer (F1883) ──
+                # A CLI given the agent's tools as text calls one by writing a `<tool_call>` that parses. A reply
+                # shaped like a call it did not make (broken JSON, another family's markup, a name and its arguments),
+                # often followed by results it made up, ran nothing. Told once and asked again, as one of this
+                # turn's calls, so the turn limit, the money stop and a stop request hold before it; written out again,
+                # the turn ends with a sentence, never the made-up words. Not a reply cut at the output limit (its own
+                # retry, F1885), not one that is this step's answer (F1745), and only when the reply was offered tools.
+                _offered_now = [t for t in (_tools_now(ollama_tools) or []) if isinstance(t, dict)]
+                _written = written_calls(action_text, {
+                    (t.get("function") or {}).get("name") or t.get("name") for t in _offered_now
+                }) if (_offered_now and not _names_its_answer and _llm_result.stop_reason != "max_tokens"
+                       and _writes_its_calls(current_model)) else []
+                if _written:
+                    _wrote = ", ".join(w.wrote for w in _written)
+                    if _written_retries < MAX_WRITTEN_RETRIES and turn + 1 < max_turns:
+                        _written_retries += 1
+                        _log.warning(f"⚠️ Reply wrote its calls out instead of making them ({_wrote}): told once "
+                                     f"(retry {_written_retries}/{MAX_WRITTEN_RETRIES})")
+                        # What it made up from its first written turn on never reaches the next call (as F1409).
+                        _turn_at = min((w.at for w in _written if w.kind == "turn"), default=len(action_text))
+                        _kept_words = action_text[:_turn_at].rstrip()
+                        if _kept_words.strip():
+                            current_context_text += f"\n[Turn {turn + 1} — Action]\n{_kept_words}\n"
+                        current_context_text += written_calls_note(_written, active_agent)
+                        for _e in _unstream("retry"):
+                            yield _e
+                        yield {"type": "tool_call_unparsed", "turn": turn + 1, "retry": _written_retries,
+                               "written": True}
+                        continue
+                    _log.warning(f"⚠️ Reply wrote its calls out again ({_wrote}): the turn ends")
+                    for _e in _unstream("error"):
+                        yield _e
+                    yield {"type": "status", "message": WRITTEN_CALLS_STATUS}
+                    _unanswered = {"why": WRITTEN_CALLS, **({"tools": list(_finish)} if _finish else {})}
+                    final_response = WRITTEN_CALLS_SENTENCE
+                    break
+
                 # A reply that opens with argument objects names no tool (F551), and the
                 # words after them, if any, say a call ran that never did (F558): asked
                 # again once, as a call that did not parse is, and never the answer. Only

@@ -20,6 +20,9 @@ that names a recipient (`{"welcome_email_body": …, "recipient_name": "Ana", �
 """
 from __future__ import annotations
 
+import json
+import re
+from dataclasses import dataclass
 from typing import Any, Container
 
 #: OpenAI's namespace for a function in its pseudo-format.
@@ -145,3 +148,130 @@ def parallel_calls(call: Any) -> list[dict]:
 def is_pseudo_format(obj: Any) -> bool:
     """Whether `obj` is a call in OpenAI's pseudo-format rather than the engine's own."""
     return not is_engine_call(obj) and bool(calls_in(obj))
+
+
+# ── Text written in place of a call (F1883) ──────────────────────────────────────────────────────────────────────────
+# A model CLI given the agent's tools as text makes a call by writing one `<tool_call>` block of valid JSON. A reply
+# with no call the engine could read may still be shaped like one: the engine's markup holding broken JSON, another
+# family's call markup, an offered tool's name followed by its arguments, or results and turns the model wrote itself
+# as if a call had run. `written_calls` finds those shapes, and only those: prose that names a tool, JSON a person asked
+# for, code in a fence or in backticks, and a sample dialogue are not calls.
+
+@dataclass(frozen=True)
+class Written:
+    """One shape a reply wrote in place of a call: its kind, the words it wrote, and where they start."""
+
+    #: "json" (a call whose JSON does not parse), "markup" (another family's call markup), "named" (an offered tool's
+    #: name and its arguments) or "turn" (a turn or a result only Synapse writes).
+    kind: str
+    wrote: str
+    at: int
+    #: For "json": where its JSON broke, when it was read at all.
+    why: str = ""
+
+
+_FENCE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
+_INLINE = re.compile(r"`[^`\n]+`")
+#: The engine's own markup, read wherever the engine reads it (a fence's markers are dropped first, as it drops them).
+_TOOL_CALL_BODY = re.compile(r"<tool_call>(.*?)(?:</tool_call>|\Z)", re.IGNORECASE | re.DOTALL)
+#: The markup other model families are trained to call tools with: `<function_calls>` and `<invoke …>`, `<tool_use>`,
+#: `<function_call>`, `<tool_code>` and `<function=name>`.
+_MARKUP = re.compile(r"<(?:function_calls?|invoke|tool_use|tool_code)\b|<function=", re.IGNORECASE)
+#: The lines only the engine writes into a transcript (`react_engine._ENGINE_MARKER`), at a line's start, also behind a
+#: transcript's role label, as a model continuing it writes them.
+_TURN = re.compile(r"^[ \t]*(?:(?:user|human|assistant|system)[ \t]*:[ \t]*)?"
+                    r"(\[Turn \d+ [—–-]+ (?:Action|Observation|Partial)\]|<</?BROWSER_(?:HISTORY|STATE)>>)",
+                    re.IGNORECASE | re.MULTILINE)
+#: Another family's call written as JSON names its arguments under one of these.
+_ARGUMENTS_KEY = re.compile(r'"(?:arguments|parameters|args|input)"\s*:')
+
+
+def _blank(text: str, spans: list[tuple[int, int]]) -> str:
+    out = list(text)
+    for start, end in spans:
+        out[start:end] = " " * (end - start)
+    return "".join(out)
+
+
+def _outside_code(text: str) -> tuple[str, list[tuple[int, int]]]:
+    """`text` with its fenced and inline code blanked (positions kept), and where that code is."""
+    fenced = [m.span() for m in _FENCE.finditer(text)]
+    rest = _blank(text, fenced)
+    inline = [m.span() for m in _INLINE.finditer(rest)]
+    return _blank(rest, inline), fenced + inline
+
+
+def _json_written(text: str, names: list[str]) -> Written | None:
+    for m in _TOOL_CALL_BODY.finditer(text):
+        body = m.group(1).replace("```json", "").replace("```", "").strip()
+        try:
+            value = json.loads(body)
+        except ValueError as exc:
+            msg, pos = getattr(exc, "msg", str(exc)), getattr(exc, "pos", None)
+            if not isinstance(pos, int):
+                return Written("json", "<tool_call>", m.start(), msg)
+            # Where it broke, in its own words: a model cannot count to a character, but it can find these.
+            near = " ".join(body[max(0, pos - 30):pos + 10].replace("`", "'").split())
+            return Written("json", "<tool_call>", m.start(), f"{msg} at character {pos}, near `{near}`")
+        if not calls_in(value):
+            return Written("json", "<tool_call>", m.start(), "it names no tool")
+    if names:
+        alt = "|".join(re.escape(n) for n in names)
+        m = re.search(rf'"tool"\s*:\s*"({alt})"', text)
+        if m is None and _ARGUMENTS_KEY.search(text):
+            m = re.search(rf'"(?:name|function|tool_name)"\s*:\s*"({alt})"', text)
+        if m is not None:
+            return Written("json", m.group(0), m.start())
+    return None
+
+
+def _named_written(text: str, code: list[tuple[int, int]], names: list[str]) -> Written | None:
+    if not names:
+        return None
+    alt = "|".join(re.escape(n) for n in names)
+    patterns = (
+        # `name(`, `name:` or `name` and then a JSON object, at once or in a fence opened right after the name.
+        re.compile(rf"(?<![\w.\-/\"'`])(?:functions\.|default_api[.:])?({alt})(?![\w\-])"
+                    rf"\s*(?:\(\s*|:\s*)?(?:```[\w-]*[ \t]*\n\s*)?\{{\s*[\"}}]"),
+        # The ReAct form: `Action: name` and, on the next line, `Action Input:`.
+        re.compile(rf"^[ \t]*Action[ \t]*:[ \t]*`?({alt})`?[ \t]*\n[ \t]*Action[ \t]*Input[ \t]*:",
+                    re.IGNORECASE | re.MULTILINE),
+    )
+    found = [m for p in patterns for m in p.finditer(text)
+             if not any(start <= m.start(1) < end for start, end in code)]
+    if not found:
+        return None
+    first = min(found, key=lambda m: m.start())
+    return Written("named", first.group(1), first.start())
+
+
+def _turn_written(prose: str, names: list[str]) -> Written | None:
+    found: list[Written] = [Written("turn", m.group(1).strip("[]<>/"), m.start()) for m in _TURN.finditer(prose)]
+    if names:
+        alt = "|".join(re.escape(n) for n in names)
+        # The engine's words for what a tool returned (`Tool 'name' returned:`), written by the model itself.
+        found += [Written("turn", m.group(0), m.start())
+                  for m in re.finditer(rf"\bTool ['\"]({alt})['\"] returned\b", prose)]
+        # The ReAct form's result, on a line after an `Action:` line naming an offered tool.
+        action = re.search(rf"^[ \t]*Action[ \t]*:[ \t]*`?(?:{alt})\b", prose, re.IGNORECASE | re.MULTILINE)
+        if action is not None:
+            seen = re.compile(r"^[ \t]*Observation[ \t]*:", re.IGNORECASE | re.MULTILINE).search(prose, action.end())
+            if seen is not None:
+                found.append(Written("turn", "Observation:", seen.start()))
+    return min(found, key=lambda w: w.at) if found else None
+
+
+def written_calls(text: str, offered) -> list[Written]:
+    """What `text`, a reply in which no call was read, wrote in place of a call: one `Written` per kind found, in the
+    order of the kinds above; [] when it wrote none. `offered` is the names of the tools the reply was offered: only
+    those name a call written as a name and its arguments, or a result in the engine's words."""
+    text = text or ""
+    names = sorted({str(n) for n in (offered or ()) if n}, key=len, reverse=True)
+    prose, code = _outside_code(text)
+    found = [
+        _json_written(text, names),
+        (Written("markup", m.group(0), m.start()) if (m := _MARKUP.search(prose)) else None),
+        _named_written(text, code, names),
+        _turn_written(prose, names),
+    ]
+    return [w for w in found if w is not None]

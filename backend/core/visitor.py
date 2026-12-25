@@ -30,6 +30,9 @@ What a visitor never gets, ticked or not:
   writes none of it (F276).
 * **An approval card.** Nobody on a public surface can approve a call, so a
   `confirm` is a `deny` for a visitor.
+* **A board, but one.** A widget may name one shared board to file leads on
+  (`lead_board`, F1875): its visitor's turn may add a task there and do nothing
+  else with any board. The ticked list never grants a board tool.
 """
 from __future__ import annotations
 
@@ -53,6 +56,9 @@ NEVER_FOR_VISITORS: frozenset[str] = (frozenset(_MEMORY_TOOL_NAMES) | frozenset(
                                       # …and a write into the owner's Vault (F1289), the sandbox's or cloud's.
                                       | frozenset({"vault_write"}))
 
+#: The one board tool a visitor's turn may hold, and only with a lead board (F1875).
+LEAD_TOOL = "board_add"
+
 #: How many names one list may hold — a bound on a stored document, not a policy.
 MAX_TOOLS = 200
 
@@ -72,15 +78,24 @@ class VisitorScope:
     surface: str
     tools: frozenset[str] = frozenset()
     approvals: str = "deny"
+    #: The one shared board this surface files leads on (F1875), by id: add-only, its turn's only board.
+    lead_board: str | None = None
+    #: Which widget or channel this is, by id: a lead card is marked with it, and a day's cap counts by it.
+    origin: str = ""
 
     def allows(self, tool_name: str) -> bool:
         """Whether a visitor's turn may hold this tool at all."""
-        return tool_name in ENGINE_TOOLS or tool_name in self.tools
+        return (tool_name in ENGINE_TOOLS or tool_name in self.tools
+                or (tool_name == LEAD_TOOL and self.lead_board is not None))
 
     def to_dict(self) -> dict:
         out = {"surface": self.surface, "tools": sorted(self.tools)}
         if self.approvals != "deny":
             out["approvals"] = self.approvals
+        if self.lead_board is not None:
+            out["lead_board"] = self.lead_board
+        if self.origin:
+            out["origin"] = self.origin
         return out
 
     @classmethod
@@ -97,7 +112,15 @@ class VisitorScope:
             return cls(surface="widget", tools=frozenset())
         surface = value.get("surface") if value.get("surface") in SURFACES else "widget"
         approvals = value.get("approvals") if value.get("approvals") in APPROVALS else "deny"
-        return cls(surface=surface, tools=frozenset(clean_tools(value.get("tools"))), approvals=approvals)
+        return cls(surface=surface, tools=frozenset(clean_tools(value.get("tools"))), approvals=approvals,
+                   lead_board=clean_id(value.get("lead_board")), origin=clean_id(value.get("origin")) or "")
+
+
+def clean_id(value) -> str | None:
+    """An id a widget or channel stored, or None: a non-empty string of at most 255 characters, else nothing."""
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > 255:
+        return None
+    return value.strip()
 
 
 def clean_tools(value) -> list[str]:

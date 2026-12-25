@@ -39,7 +39,9 @@ from inside a Loop or a Parallel is priced through its container, never twice.
 `TOKEN_PRIOR` is measured, not assumed: per step type, a low and a high count
 of input and output tokens over the twelve templates' runs on the dev stack
 (D261, `drafts/ce1/prior.md` in the cloud repo). The low end prices the cheapest
-path at the low counts, the high end the dearest at the high ones. Once a
+path at the low counts, the high end the dearest at the high ones. A step whose
+own prompt is longer than those measured is priced with what its words add
+(F1889): a page of data in a prompt is read on every call. Once a
 workflow has finished runs since its last edit, the caller shows those instead.
 
 The counts are an `llm` step's 25th and 75th percentile, and an `agent` step's
@@ -62,6 +64,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from core.orchestration.step_models import MODEL_STEP_TYPES, calls_a_model, model_or_none
+from core.reasoning import supports_native
 
 #: What the engine calls a Loop's count and its cap when a step leaves them unset
 #: (`core/models_orchestration.py::StepConfig`).
@@ -87,13 +90,22 @@ class Tokens:
 #: used all twelve of its turns (118k-295k): its 10th and 90th percentile. An llm
 #: step is one call over a short prompt: its 25th and 75th. An `evaluator` or a
 #: `tool` step is one model call over a prompt, the shape of an `llm` step; no
-#: template has one, so they take its figures.
+#: template has one, so they take its figures. Its most output is an agent's: the
+#: 75th percentile measured, 400, was of short answers, and a drafted reply of a
+#: page cost over twice the figure shown (F1889).
 TOKEN_PRIOR: dict[str, Tokens] = {
     "agent": Tokens(input=(4_400, 214_000), output=(590, 1_600)),
-    "llm": Tokens(input=(270, 900), output=(130, 400)),
+    "llm": Tokens(input=(270, 900), output=(130, 1_600)),
 }
 TOKEN_PRIOR["evaluator"] = TOKEN_PRIOR["llm"]
 TOKEN_PRIOR["tool"] = TOKEN_PRIOR["llm"]
+
+#: Roughly how many characters one token is, for a prompt read before it is sent.
+CHARS_PER_TOKEN = 4
+#: The calls an agent step at its dearest made when measured: each reads its instructions again.
+AGENT_CALLS = 12
+#: What a model that reasons may think on a step, billed as output, on top of its answer.
+THINKING_OUT = 2_000
 
 
 @dataclass(frozen=True)
@@ -315,11 +327,23 @@ def step_model(step: Mapping[str, Any], agents: Mapping[str, Mapping[str, Any]],
     return own or model_or_none(agent.get("model")) or workspace_model or None
 
 
-def model_cost(kind: str, rate: ModelRate) -> tuple[float, float]:
-    """One run of a step of this type on this rate, in USD: (low, high)."""
+def prompt_tokens(step: Mapping[str, Any], agents: Mapping[str, Mapping[str, Any]]) -> int:
+    """About how many tokens a step's own words are: its prompt, and its agent's instructions."""
+    held = [step.get("prompt_template"), step.get("evaluator_prompt")]
+    if _kind(step) == "agent":
+        held.append((agents.get(str(step.get("agent_id"))) or {}).get("system_prompt"))
+    return sum(len(text) for text in held if isinstance(text, str)) // CHARS_PER_TOKEN
+
+
+def model_cost(kind: str, rate: ModelRate, *, prompt: int = 0, thinks: bool = False) -> tuple[float, float]:
+    """One run of a step of this type on this rate, in USD: (low, high). `prompt` is the tokens of its own words: what
+    they come to past the least measured is added, on each call the step makes. `thinks`: its model reasons."""
     tokens = TOKEN_PRIOR.get(kind) or TOKEN_PRIOR["llm"]
+    added = max(0, prompt - tokens.input[0])
+    read = (tokens.input[0] + added, tokens.input[1] + added * (AGENT_CALLS if kind == "agent" else 1))
+    wrote = (tokens.output[0], tokens.output[1] + (THINKING_OUT if thinks else 0))
     return tuple(  # type: ignore[return-value]
-        (tokens.input[i] * rate.input_per_1m + tokens.output[i] * rate.output_per_1m) / 1_000_000
+        (read[i] * rate.input_per_1m + wrote[i] * rate.output_per_1m) / 1_000_000
         for i in (0, 1)
     )
 
@@ -377,7 +401,9 @@ def models(
 
         def price(step: Mapping[str, Any], side: str = side) -> tuple[float, float]:
             model, rate = resolved.get(str(step.get("id")), (None, None))
-            low, high = model_cost(_kind(step), rate) if rate is not None and rate.side == side else (0.0, 0.0)
+            low, high = model_cost(_kind(step), rate, prompt=prompt_tokens(step, agents),
+                                   thinks=supports_native(model)) \
+                if rate is not None and rate.side == side else (0.0, 0.0)
             counted = tasks(step, agents)
             on_side = [model_cost("agent", r) for _, r in members.get(str(step.get("id")), [])
                        if r is not None and r.side == side]

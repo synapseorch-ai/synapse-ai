@@ -772,6 +772,37 @@ def _starts_it_cannot_take(step: Step) -> list[str]:
     return out
 
 
+#: A new plan with no steps, refused.
+NO_STEPS = "steps: a new workflow needs at least one step"
+
+#: Said after it when nothing in the plan needs a workflow (F1882): one new tool, or one tool for an agent already
+#: here, came as a plan with no steps, and the refusal alone left the planner guessing what to send. The shapes are
+#: the change route's own (`change_tools.SUBMIT`, the planner's rule 5): a new thing other than an HTTP tool is one
+#: `create` op alone, which another part builds from its `what`.
+NOT_A_PLAN = (
+    "Nothing in this plan needs a workflow: one new tool, agent or skill, or a change to something already here, is a "
+    "change, not a plan. Finish with submit_change instead, its `asked` giving each part of the ask the numbers of its "
+    'ops (`{"part": "<their words>", "ops": [1]}`), or a part it leaves for later its `why_not`. A new Python tool is '
+    'the change\'s only op, `{"op": "create", "target": {"kind": "python_tool", "name": "<its snake_case name>"}, '
+    '"fields": {"what": "<what it works out, from what>"}}`: another part of Synapse AI writes and tests its code, so '
+    'send none, and giving it to an agent is a change of its own once it is made. A change to an agent here '
+    'names it by id, as `{"op": "set_agent_tools", "target": {"kind": "agent", "id": "<its id>"}, "fields": '
+    '{"add": ["<tool name>"]}}`. When they want a workflow, plan its steps.')
+
+
+def _needs_a_workflow(plan: PlanDraft) -> bool:
+    """Whether a plan with no steps has a part only a workflow carries, or is one build: then its refusal is only that
+    a workflow needs steps. A new agent beside other new things (another agent, an API, a knowledge base, a board) is
+    one build, which the change route sends back as a plan (F1876): pointing it to submit_change would send the
+    planner round in a circle. A team, or an agent that runs a workflow, is built by a plan too."""
+    if (plan.schedule or plan.asked_start or plan.inner_workflows or plan.caps or plan.eval or plan.settings
+            or plan.mcp_servers or plan.not_carried_over or any(p.how == "run_once" for p in plan.asked)):
+        return True
+    if any(a.type in ("team", "orchestrator") for a in plan.agents):
+        return True
+    return bool(plan.agents) and (len(plan.agents) > 1 or bool(plan.apis or plan.knowledge or plan.boards))
+
+
 def check_structure(plan: PlanDraft, inventory: Inventory) -> tuple[list[str], list[str]]:
     """(errors, notes). Errors go back to the model for a retry; notes are facts code fills in (a tool nothing
     provides is a note, not an error: finding who does is the lookup's job, not the model's)."""
@@ -779,7 +810,7 @@ def check_structure(plan: PlanDraft, inventory: Inventory) -> tuple[list[str], l
     notes: list[str] = []
     ids = [s.id for s in plan.steps]
     if plan.kind == "create" and not plan.steps:
-        errors.append("steps: a new workflow needs at least one step")
+        errors.append(NO_STEPS if _needs_a_workflow(plan) else f"{NO_STEPS}. {NOT_A_PLAN}")
     if plan.kind == "update" and not (plan.edits or plan.steps):
         errors.append("edits: an update names at least one change")
     if len(set(ids)) != len(ids):

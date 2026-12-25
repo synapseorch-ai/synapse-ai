@@ -27,7 +27,7 @@ class _Server:
 
 
 ANALYSE = {"id": "analyse", "type": "agent", "name": "Total by region", "does": "Totals last week's sales by region",
-           "agent": "CSV Analyzer", "prompt": "Total the sales in {{ state.read }} by region.", "next": "end"}
+           "agent": "CSV Analyzer", "prompt": "Total the sales in {{ state.user_input }} by region.", "next": "end"}
 ANALYZER = {"name": "CSV Analyzer", "purpose": "Totals sales", "tools": ["execute_python", "vault_read"]}
 
 

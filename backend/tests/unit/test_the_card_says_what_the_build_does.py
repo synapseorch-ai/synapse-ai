@@ -22,9 +22,9 @@ from test_the_builder_asks_before_it_guesses import _call, _check, _run, desk  #
 FORM_FIRST = [{"id": "submit", "type": "human", "name": "Enter the invoice", "does": "You enter the invoice",
                "prompt": "The invoice's supplier, number and amount", "next": "check"}]
 CHECK = {"id": "check", "type": "llm", "name": "Check against the terms", "does": "Checks it against our terms",
-         "prompt": "Check {{state.invoice}} against our payment terms.", "next": "end"}
+         "prompt": "Check {{state.submit}} against our payment terms.", "next": "end"}
 WRITE = {"id": "write", "type": "llm", "name": "Write the reply", "does": "Writes a reply",
-         "prompt": "Write a reply to {{state.message}}.", "next": "end"}
+         "prompt": "Write a reply to {{state.user_input}}.", "next": "end"}
 
 
 def plan(steps: list[dict], summary: str, **more) -> dict:

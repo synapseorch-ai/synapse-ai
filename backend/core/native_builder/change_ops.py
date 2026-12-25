@@ -92,7 +92,7 @@ KEY_SCHEMES = ("Bearer", "Token")
 
 #: What a card sets on a website widget, in the card's words (`builder_actions._WIDGET_ARGS`).
 _WIDGET_FIELDS = ("agent", "sites", "visitor_tools", "greeting", "title", "accent", "theme", "position",
-                  "launcher_label", "font", "header_style", "launcher", "daily_cap")
+                  "launcher_label", "font", "header_style", "launcher", "daily_cap", "lead_board")
 #: A widget's look: each a closed list (`chat_widgets.branding`).
 _WIDGET_CHOICES = {"theme": ("auto", "light", "dark"), "position": ("right", "left"),
                    "font": ("system", "sans", "serif", "rounded", "mono"), "header_style": ("accent", "neutral"),

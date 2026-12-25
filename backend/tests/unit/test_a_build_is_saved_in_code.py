@@ -348,7 +348,8 @@ async def test_a_nested_build_saves_its_inner_workflow_first_and_runs_it_by_its_
     inner = {"title": "Gather the wind", "does": "Reads the wind", "steps": [CHECK]}
     run_inner = {"id": "gather", "type": "workflow", "name": "Gather", "does": "Runs the inner one",
                  "workflow": "Gather the wind"}
-    run, _ = await _reviewed(_plan(run_inner, {**TELL, "agent": "agent_desk"}, inner_workflows=[inner]))
+    tell = {**TELL, "agent": "agent_desk", "prompt": "Draft a short delay warning from {state.gather}."}
+    run, _ = await _reviewed(_plan(run_inner, tell, inner_workflows=[inner]))
     await _yes(run)
     out, events = await _call("save_build", {}, run)
     assert out["outcome"] == "saved", out

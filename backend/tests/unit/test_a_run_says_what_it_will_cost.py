@@ -215,7 +215,7 @@ class TestTheModelHalf:
         got = models(weekly_report(), agents={**AGENTS, "filer": AGENTS["pinned"]},
                      workspace_model="synapse.nova-pro", price_model=priced)
         llm_lo, llm_hi = model_cost("llm", ModelRate(WALLET, 1.0, 4.0))
-        agent_lo, agent_hi = model_cost("agent", ModelRate(OWN_KEYS, 3.0, 15.0))
+        agent_lo, agent_hi = model_cost("agent", ModelRate(OWN_KEYS, 3.0, 15.0), thinks=True)  # it reasons (F1889)
         assert set(got.sides) == {WALLET, OWN_KEYS}
         # Approved: write (wallet) + file (own key). Revised: write + revise (wallet) + file_revised (own key).
         assert got.sides[WALLET].low == pytest.approx(llm_lo)

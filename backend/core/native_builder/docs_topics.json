@@ -1,5 +1,5 @@
 {
- "commit": "d7ff4fc9ca5d6a3d24e5b056d7c2242fe7a07e07",
+ "commit": "91a283e8f8ac1da99853914f6ca11e76ead5fe49",
  "pages": [
   {
    "description": "AI automation without the surprises. Describe a recurring job in plain words, and get a workflow you can read, that runs the same way every time and checks with you before anything goes out.",
@@ -888,7 +888,7 @@
     },
     {
      "anchor": "in-claude-code",
-     "excerpt": "Then type /mcp in Claude Code, pick synapse and choose Authenticate: your browser opens to SynapseOrch's sign-in and the same consent screen. Codex, Cursor and VS Code sign in the same way; Settings → MCP server in SynapseOrch shows each one's setup.",
+     "excerpt": "Then type /mcp in Claude Code, pick synapse and choose Authenticate: your browser opens to SynapseOrch's sign-in and the same consent screen. Cursor and VS Code ask you to sign in, in your browser. Codex signs in as it is added, once (since 2.2.8): run codex mcp add synapse --url https://api.synapseorch.com/api/v1/mcp in a terminal on the computer whose browser signs in, open the link Codex…",
      "heading": "In Claude Code"
     },
     {
@@ -908,7 +908,7 @@
     },
     {
      "anchor": "claude-code",
-     "excerpt": "",
+     "excerpt": "It is one line, so it runs as it is in PowerShell and Command Prompt too. For Codex, Windows and the other clients, see Connect an AI client over MCP.",
      "heading": "Claude Code"
     },
     {
@@ -1854,7 +1854,7 @@
     },
     {
      "anchor": "who-can-change-a-board",
-     "excerpt": "On Cloud, builders, admins and owners add, move and close cards and edit boards. Viewers and approvers read them. A visitor's turn (the chat widget, a public channel, a phone call) never sees a board.",
+     "excerpt": "On Cloud, builders, admins and owners add, move and close cards and edit boards. Viewers and approvers read them. A visitor's turn (the chat widget, a public channel, a phone call) never sees a board. A widget may still file a visitor's lead on one shared board, as a task it can't read back.",
      "heading": "Who can change a board"
     },
     {
@@ -1893,12 +1893,12 @@
     },
     {
      "anchor": "the-from-content-mark",
-     "excerpt": "A card or note written by an agent that had read outside content (a web page, an email, a tool's result) is marked From content. An agent that later reads it is treated the same way: its words can't unlock a tool that needs approval, and a remember asks first. Your own cards are never marked.",
+     "excerpt": "A card or note written by an agent that had read outside content (a web page, an email, a tool's result) is marked From content. An agent that later reads it is treated the same way: its words can't unlock a tool that needs approval, and a remember asks first. Your own cards are never marked. A lead a website visitor left (since 2.2.10, self-hosted) is marked From a visitor instead, and reads…",
      "heading": "The From content mark"
     },
     {
      "anchor": "where-boards-dont-reach",
-     "excerpt": "A visitor's turn on the chat widget, a public channel or a phone call gets no board at all. A Team agent's task list is not a board: it is the team's own, kept for that turn, and works with Boards turned off.",
+     "excerpt": "A visitor's turn on the chat widget, a public channel or a phone call gets no board, with one exception: a widget whose owner picked a board under File leads on may add a visitor's details there as a task, and do nothing else with it. A Team agent's task list is not a board: it is the team's own, kept for that turn, and works with Boards turned off.",
      "heading": "Where boards don't reach"
     }
    ],
@@ -2703,6 +2703,11 @@
      "anchor": "preview-then-save",
      "excerpt": "Self-hosted, the import previews first: Preview tools parses the spec and shows you every tool it would create, so you pick a subset rather than accepting all of them. Nothing is written until you press Import. On Cloud, Import creates every operation's tool at once and lists what it made. Each operation shows what it says it does — Reads, Changes or Deletes, with Safe to repeat and Reaches…",
      "heading": "Preview, then save"
+    },
+    {
+     "anchor": "from-synapse-ai",
+     "excerpt": "Synapse AI reads a spec by its URL or its path in the Vault, or follows one a docs page links to. Since 2.2.8, an import you approve is made as an import, from the spec itself, never as a Python or HTTP tool that fetches it. Over MCP, importopenapi takes the spec's text as spectext, or its https URL or Vault path as spec (since 2.2.8), which it reads itself.",
+     "heading": "From Synapse AI or an MCP client"
     }
    ],
    "slug": "/custom-tools/openapi-import",
@@ -2950,6 +2955,11 @@
      "heading": "Golden sets"
     },
     {
+     "anchor": "saving",
+     "excerpt": "Since 2.2.7, a save of a rubric or a golden set from an older copy changes nothing. If it was saved since you opened it (in another tab, by someone else, or by Synapse AI), the screen says This was changed since you opened it, so nothing was saved. What you typed stays in the editor, with any suggested cases. Load the saved copy opens the latest so you can make your change again; nothing offers…",
+     "heading": "Editing in two places"
+    },
+    {
      "anchor": "backfilling",
      "excerpt": "Binding a rubric to a workflow that already has history does not leave that history unscored. Pick the workflow: while nothing is scored yet, Score earlier runs judges its past runs against the rubric, so a floor or a baseline has something to work with immediately. In SynapseOrch Cloud the button is in the rubric pane.",
      "heading": "Scoring earlier runs"
@@ -3039,7 +3049,7 @@
     },
     {
      "anchor": "available-images",
-     "excerpt": "| Image | Description | |---|---| | synapseorchai/synapse-ai | Combined backend + frontend — the image above | | synapseorchai/synapse-ai-api-server | The backend only | | synapseorchai/synapse-ai-worker | A scale mode worker | Each is tagged with the release version and latest. The images include neither the knowledge extra nor LibreOffice, so a knowledge base reads every format except images…",
+     "excerpt": "| Image | Description | |---|---| | synapseorchai/synapse-ai | Combined backend + frontend — the image above | | synapseorchai/synapse-ai-api-server | The backend only | | synapseorchai/synapse-ai-worker | A scale mode worker | Each is tagged with the release version and latest. Each image installs its browser with the Playwright version its lockfile pins, so the browser tools launch in all three…",
      "heading": "Available images"
     }
    ],
@@ -3323,7 +3333,7 @@
     },
     {
      "anchor": "from-home",
-     "excerpt": "Until a key has been used, Home has a card, Use Synapse from your AI tools, with a button for each tool: - Add to Cursor and Add to VS Code open the tool, which asks to add Synapse. Say yes, and it is connected. - Claude Code and Codex copy a command: paste it in a terminal, and the tool is connected. Each makes a key for that tool, named after it (Cursor, from Home), and shows it only there. A…",
+     "excerpt": "Until a key has been used, Home has a card, Use Synapse from your AI tools, with a button for each tool: - Add to Cursor and Add to VS Code open the tool, which asks to add Synapse. Say yes, and it is connected. - Claude Code and Codex copy a command: paste it in a terminal, and the tool is connected. On Windows, Codex's command is the Windows form (below): run it in PowerShell or Command Prompt…",
      "heading": "1. Connect from Home, in one click"
     },
     {
@@ -3368,7 +3378,7 @@
     },
     {
      "anchor": "limits-on-synapseorch-cloud",
-     "excerpt": "Any valid key gets every tool. A key may make 300 requests a minute and the workspace 1,200; starting work — a run, an answer, a chat turn — has its own limit of 60 a minute per key, and searches 120. Above any of them the answer is 429 with Retry-After. A run beyond the plan's runs at once waits in line and reads queued, with its queueposition; runs and chats spend credits and model wallet as…",
+     "excerpt": "A key reads and runs, and builds and deletes only if it was made with Can also build (see What a key can do). A key may make 300 requests a minute and the workspace 1,200; starting work — a run, an answer, a chat turn — has its own limit of 60 a minute per key, and searches 120. Above any of them the answer is 429 with Retry-After. A run beyond the plan's runs at once waits in line and reads…",
      "heading": "Limits on SynapseOrch Cloud"
     },
     {
@@ -5074,9 +5084,24 @@
      "heading": "Appearance"
     },
     {
+     "anchor": "saving",
+     "excerpt": "A save writes the widget as the tab read it. Since 2.2.7, a save from an older copy changes nothing: if the widget was saved since (from another tab, or by Synapse AI), or the page is one the browser brought back, the tab says This page was out of date, so nothing was saved, then shows the latest for you to make your change again. So a widget you switched off doesn't come back on, and a site you…",
+     "heading": "Saving changes"
+    },
+    {
      "anchor": "what-visitors-can-use",
      "excerpt": "A visitor does not get the agent's tools. Under What visitors can use, tick the tools a visitor's turn may use — nothing is ticked until you tick it, and anyone on the sites you allowed can make the agent use a ticked tool, so a read-only one reads your files and data for them. Each tool carries a badge for what it does: Changes data, Reaches outside, Reads your data, Does not say what it does.…",
      "heading": "What visitors can use"
+    },
+    {
+     "anchor": "asking-synapse-ai",
+     "excerpt": "When Synapse AI makes or changes a widget, visitors get only what you name, and its card names each tool before you press: - A knowledge base, named by its name (or as its knowledge), is the two knowledge tools, searching it. A base that isn't open to visitors is refused, with where to open it: Knowledge → its settings → Visitors may search it. Since 2.2.6, a base Synapse AI writes beside the…",
+     "heading": "Asking Synapse AI"
+    },
+    {
+     "anchor": "leads",
+     "excerpt": "Since 2.2.10, self-hosted, a widget can save a visitor's details for your team. Under File leads on, pick one of the workspace's shared boards, or leave it at None. Boards must be on. SynapseOrch Cloud doesn't have it yet. When a visitor asks to be contacted, or gives their details for a quote or a booking, the agent saves them once as a task on that board. The title reads like Lead: Dana Reyes…",
+     "heading": "Filing leads on a board"
     },
     {
      "anchor": "what-visitors-get",
@@ -6528,7 +6553,7 @@
     },
     {
      "anchor": "the-plan",
-     "excerpt": "The plan opens with You asked for, your request in its words, and then What it will do: one numbered row per step, coloured by who does the work (a model, logic, or a person). Under them it says when it runs, any cap on a run, the agents it makes, and what a run costs at most. When it applies, the card adds: - New agents' instructions, for each agent it will make: these are covered by your yes. -…",
+     "excerpt": "The plan opens with You asked for, your request in its words, and then What it will do: one numbered row per step, coloured by who does the work (a model, logic, or a person). Under them it says when it runs, any cap on a run, the agents it makes, and about what a run costs in model calls. Since 2.2.11, that is the same estimate Run now shows, as a range: About $0.0028 to $0.03 a run in model…",
      "heading": "The plan"
     },
     {
@@ -6632,7 +6657,7 @@
     },
     {
      "anchor": "running-from-the-canvas",
-     "excerpt": "Run now, in the bar at the top, runs the last saved version; the arrow beside it takes an input for the run, which becomes userinput in state. It won't start while the workflow has errors, and while it runs, Run now becomes Stop. Each step lights up as it runs, with what its model calls have cost so far (since 2.2.2), a person needed glows amber, and the run strip at the bottom left says where…",
+     "excerpt": "Run now, in the bar at the top, runs the last saved version; the arrow beside it takes an input for the run, which becomes userinput in state. Since 2.2.11, when a step reads that input and you haven't given one, Run now opens the input box first; Run there goes ahead with or without it. It won't start while the workflow has errors, and while it runs, Run now becomes Stop. Each step lights up as…",
      "heading": "Running from the canvas"
     },
     {
@@ -6745,7 +6770,7 @@
     },
     {
      "anchor": "triggers",
-     "excerpt": "Workflows can be started several ways. From the canvas — click Run now in the bar at the top; the arrow beside it takes an input for the run. A run uses the last saved version, and won't start while the workflow has validation errors. On SynapseOrch Cloud, Run on the Workflows list, for a workflow that declares an input or has an Agent step, asks first: Tell it what to work on. Its steps read…",
+     "excerpt": "Workflows can be started several ways. From the canvas — click Run now in the bar at the top; the arrow beside it takes an input for the run, and since 2.2.11 Run now asks for one itself when a step reads it and there is none. A run uses the last saved version, and won't start while the workflow has validation errors. On SynapseOrch Cloud, Run on the Workflows list, for a workflow that declares…",
      "heading": "Triggers"
     },
     {
@@ -7961,7 +7986,7 @@
     },
     {
      "anchor": "for-one-tool",
-     "excerpt": "Under For one tool, Add a rule for one tool… picks a tool by name and gives it its own Allow, Ask first or Block, whatever its row says. It is stored beside the categories as tool: , and it wins over the tool's category. A fourth choice for one tool, Ask unless it only reads (since 2.1.1, stored as check), is decided each time a run calls the tool, from what the tool says it does then: it runs…",
+     "excerpt": "Under For one tool, Add a rule for one tool… picks a tool by name and gives it its own Allow, Ask first or Block, whatever its row says. It is stored beside the categories as tool: , and it wins over the tool's category. So a change to a row leaves such a tool as it was: with destructive set to Allow, a tool whose own rule is Ask first still asks. When Synapse AI changes a policy, its change…",
      "heading": "For one tool"
     },
     {

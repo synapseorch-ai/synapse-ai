@@ -31,7 +31,7 @@ from core.builder_registry import register_builder_tool
 from core.log import get_logger
 from core import feature_census
 from core.native_builder import boards_rule, charts, imitation, objects as O, one_writer, own_api, periods
-from core.native_builder import approved_sends, schedule_clock
+from core.native_builder import approved_sends, kept_logs, persons_rules, schedule_clock
 from core.native_builder.change_tools import _caller, _run
 from core.product_tools.approved import PLACEHOLDER
 
@@ -256,6 +256,19 @@ def narrow(a: O.NewAgent, steps: int) -> bool:
             and not (a.memory or a.knowledge or a.browser or a.servers))
 
 
+#: The person's words that put an agent in front of the public (F1877): a website chat or widget, a site's visitors,
+#: live chat, or a bot on a messaging app. "Our website's pages", "chat with me" and "our Slack channel" are not.
+_PUBLIC_CHAT = re.compile(
+    r"\b(?:web\s?site'?s?\s+(?:chat\w*|visitors?)|site'?s?\s+visitors?|chat\s+widget|website\s+widget|live\s+chat"
+    r"|chat(?:\s?bot)?\s+(?:on|for)\s+(?:our|my|their|the|your|its|a)\s+(?:web\s?)?site"
+    r"|(?:telegram|whatsapp|slack|discord)\s+bot)\b", re.I)
+
+
+def faces_the_public(words: str) -> bool:
+    """Whether the person's ask puts what it builds on a website chat or a public bot (F1877)."""
+    return bool(_PUBLIC_CHAT.search(words or ""))
+
+
 async def pick_models(plan: O.Plan, stronger: list[str]) -> tuple[dict[str, O.ModelPick], list[str], str]:
     """Each new agent's model, picked in code from the models this workspace can call (F966): from what it needs, or
     from the person's own wish, never from an id the planner wrote. Returns the picks; what no model here can do (said
@@ -274,6 +287,9 @@ async def pick_models(plan: O.Plan, stronger: list[str]) -> tuple[dict[str, O.Mo
     issues: list[str] = []
     default = MM.workspace_model()
     uses = [s.agent for s in [*plan.steps, *(x for w in plan.inner_workflows for x in w.steps)] if s.agent]
+    # An agent the person's own ask puts on a public chat is offered the stronger model whatever the planner marked
+    # (F1877): the planner's mark came and went on the same ask. Offered only; the person's press picks it.
+    public = faces_the_public(_request_words(_state()))
     for a in plan.agents:
         # A team's lead hands work to its members through a tool call.
         has_tools = bool(a.tools) or a.type == "team"
@@ -295,7 +311,8 @@ async def pick_models(plan: O.Plan, stronger: list[str]) -> tuple[dict[str, O.Mo
         else:
             picks[a.name] = O.ModelPick(model=got.id, name=names.get(got.id, got.id), reason=got.reason,
                                         **({"stronger": up.id, "stronger_price": up.reason}
-                                           if up and a.stronger_helps else {}))
+                                           if up and (a.stronger_helps or (public and a.type in ("agent", "team")))
+                                           else {}))
     return picks, issues, ""
 
 
@@ -453,6 +470,38 @@ async def _named_services(state: dict, server_module: Any) -> dict[str, str]:
     return out
 
 
+#: What the planner is told of the Vault files the request names (F1878). Names only, never a row's values.
+VAULT_FILES_ARE = ("The Vault files the request names, as they are now, read by code: a CSV's columns, or the keys a "
+                   "JSON file's objects have. A step that reads one reads it by these names, exactly as written here, "
+                   "never by names guessed from the person's words.")
+#: How many of the Vault files a request names are read for the planner, at most.
+MAX_VAULT_FILES = 4
+
+
+async def _named_vault_files(state: dict) -> dict | None:
+    """The Vault files the request names that the workspace has, each by its column or key names (F1878), or None
+    when it names none: a name found as a chat answer finds it (`answer_pack._which`: a path as given, else the one
+    file with that name), read as the practice run reads one (`_vault_shape_text`). A file missing, of another kind
+    (plain text), or a name two files share is left out. Never raises: unread, the pack goes on without it."""
+    from core.native_builder.answer_pack import _names_in, _which
+    from core.native_builder.practice_run import names_of
+
+    files: list[dict] = []
+    try:
+        for name in _names_in(_request_words(state))[: MAX_VAULT_FILES * 2]:
+            if len(files) >= MAX_VAULT_FILES:
+                break
+            path, _ = await _which(name)
+            text = await _vault_shape_text(path) if path else None
+            names = names_of(path, text) if path and text is not None else None
+            if names and all(f["path"] != path for f in files):
+                files.append({"path": path, **names})
+    except Exception as exc:  # noqa: BLE001 — a file unread is a plan without its names, as before F1878
+        _log.warning("the Vault files the request names were not read: %s", exc)
+        return None
+    return {"are": VAULT_FILES_ARE, "files": files} if files else None
+
+
 #: Whose the pack's `tools` are (F1495, D): prod's planner and a Haiku 4.5 run both called `list_tool_servers` from
 #: that list first, refused as no tool of theirs.
 TOOLS_ARE = ("What this workspace's workflows use, by exact name: a plan's steps and agents name them. You call none "
@@ -515,6 +564,10 @@ async def read_plan_context(args: dict, server_module: Any, events: list[dict]) 
     # The sites the message names, read through the guarded read once a conversation (D340 B, D2): typed facts, never
     # the page. Always present, empty when it names none.
     pack["named_sites"] = await _named_sites(state)
+    # The Vault files the request names, by their own column or key names (F1878), so the plan reads them by those
+    # and never by names guessed from the person's words. None named or none here, no key.
+    if vault_files := await _named_vault_files(state):
+        pack["vault_files"] = vault_files
     # Each curl the person pasted this turn, as its tool's facts (F1312a): `from: {curl: n}` names one, and code fills
     # the tool's fields from it; its key is never here, only where it goes.
     if found := curls(state):
@@ -622,7 +675,8 @@ def _quoted(names: list[str]) -> str:
     return named[0] if len(named) == 1 else ", ".join(named[:-1]) + " and " + named[-1]
 
 
-def _dropped(steps: list[O.Step], gone: list[str]) -> tuple[list[O.Step], list[str]]:
+def _dropped(steps: list[O.Step], gone: list[str],
+             left_out: list[str] | None = None) -> tuple[list[O.Step], list[str]]:
     """`steps` without the Tool steps that call one of `gone`: settled first, so a step that led to a dropped one by
     list order leads where the dropped one led, and the rest of its branch still runs (SAI2's review, 5). A loop or a
     parallel left with nothing in it goes too, with the steps that only fed it (F1426), and the card says each in the
@@ -631,6 +685,8 @@ def _dropped(steps: list[O.Step], gone: list[str]) -> tuple[list[O.Step], list[s
     dropped = {s.id: s for s in steps if s.type == "tool" and s.tool in gone}
     if not dropped:
         return steps, []
+    if left_out is not None:  # the steps that did the act, by name, for the steps after them (F1874)
+        left_out += [s.name for s in dropped.values()]
     emptied: list[O.Step] = []
     while more := [s for s in steps if s.id not in dropped and s.type in ("loop", "parallel") and s.body
                    and all(b in dropped for b in s.body)]:
@@ -683,13 +739,79 @@ def _without(plan: O.Plan, tools: list[str], took_out: list[str] | None = None) 
         return plan
     notes = took_out if took_out is not None else []
     out = plan.model_copy(deep=True)
-    out.steps, said = _dropped(out.steps, gone)
+    left_out: list[str] = []
+    out.steps, said = _dropped(out.steps, gone, left_out)
     notes += said
     out.agents = [a.model_copy(update={"tools": [t for t in a.tools if t not in gone]}) for a in out.agents]
     for w in out.inner_workflows:
-        w.steps, said = _dropped(w.steps, gone)
+        w.steps, said = _dropped(w.steps, gone, left_out)
         notes += said
+    notes += _told_it_never_runs(plan, out, gone, left_out)
     return out
+
+
+def _reached_after(steps: list[O.Step], sources: set[str]) -> set[str]:
+    """The ids of the steps a run reaches after any of `sources`, by `next`, a branch, a container's body (each step
+    of a body after one of them, and the container's own `next` once its body is done)."""
+    steps = O.settled(steps)
+    by_id = {s.id: s for s in steps}
+    owner = {b: s for s in steps if s.type in ("loop", "parallel") for b in s.body or []}
+
+    def onward(s: O.Step) -> list[str]:
+        ids = [s.next, *(s.branches or {}).values(), *(s.body or [])]
+        if (c := owner.get(s.id)) is not None:
+            body = c.body or []
+            ids += [*(body[body.index(s.id) + 1:] if c.type == "loop" else []), c.next]
+        return [i for i in ids if i and i in by_id]
+
+    seen: set[str] = set()
+    todo = [i for src in sources if src in by_id for i in onward(by_id[src])]
+    while todo:
+        sid = todo.pop()
+        if sid in seen:
+            continue
+        seen.add(sid)
+        todo += onward(by_id[sid])
+    return seen - sources
+
+
+def _told_it_never_runs(before: O.Plan, after: O.Plan, gone: list[str], left_out: list[str]) -> list[str]:
+    """Each Agent or LLM step a run reaches after a step "Build without X" left out is told, at the end of its own
+    words, that the step never runs, and the card says which (F1874). Its words were written for a workflow that did
+    it: "The email for this lead was sent. Close its card with result 'Follow-up sent'" closed the card as sent with
+    nothing sent. Code cannot reword them, so the step reads what is true beside them. A workflow step that runs an
+    inner workflow that lost a step counts as one left out, for the steps after it, at any depth."""
+    names = list(dict.fromkeys(left_out))
+    if not names:
+        return []
+    one = len(names) == 1
+    tools = " and ".join(f"`{t}`" for t in gone)
+    line = (f"Built without {tools}: {_quoted(names)} {'is' if one else 'are'} left out of this build, so what "
+            f"{'it' if one else 'they'} would have done has not happened. Where these words say it did, it did not: "
+            f"say and record only what this run did.")
+    pairs = list(zip(after.inner_workflows, before.inner_workflows))
+    lost = {w.title for w, was in pairs if len(w.steps) < len(was.steps)}
+    while more := {w.title for w, _ in pairs if w.title not in lost
+                   and any(s.type == "workflow" and s.workflow in lost for s in w.steps)}:
+        lost |= more
+    told: list[str] = []
+    for steps, was in [(after.steps, before.steps), *((w.steps, was.steps) for w, was in pairs)]:
+        here = {s.id for s in steps}
+        sources = ({s.id for s in was if s.id not in here}
+                   | {s.id for s in steps if s.type == "workflow" and s.workflow in lost})
+        if not sources:
+            continue
+        # Where each left-out step was is read in the workflow as it was; only the steps still in it are told.
+        reached = _reached_after(was, sources) & here
+        for i, s in enumerate(steps):
+            if s.id in reached and s.type in ("agent", "llm") and (s.prompt or "").strip() and line not in s.prompt:
+                steps[i] = s.model_copy(update={"prompt": f"{s.prompt.rstrip()}\n\n{line}"})
+                told.append(s.name)
+    told = list(dict.fromkeys(told))
+    if not told:
+        return []
+    return [f"Without {tools}, {_quoted(names)} never {'runs' if one else 'run'}: I told {_quoted(told)} so, and "
+            f"{'it says' if len(told) == 1 else 'they say'} only what the run did."]
 
 
 #: Words in an answer field's description that say it may hold nothing (F1667), each whole: "the null hypothesis",
@@ -1140,6 +1262,9 @@ async def examine(raw: Any, server_module: Any, *, ws: Workspace | None = None, 
     # A send after an approval sets its inputs from what the approval showed (F1743), a field it reads that starts
     # empty is asked about (F1753), and what it sends is shown by the approval (F1754): each sent back once, then said.
     errors += await approved_sends.issues(plan, ws, state, server_module, answer_notes)
+    # A log the plan reads back, written over line by line, keeps only its last line (F1880): sent back once with
+    # `"append": true`, then said on the card.
+    errors += kept_logs.issues(plan, state, answer_notes)
     # A part of the ask the plan leaves out is said with why, never dropped (F1515, eb's QA B13).
     errors += [f"asked: '{a.part}' is not_done with no why_not: say why this plan does not do it, or plan it"
                for a in plan.asked if a.how == "not_done" and not (a.why_not or "").strip()]
@@ -1149,6 +1274,8 @@ async def examine(raw: Any, server_module: Any, *, ws: Workspace | None = None, 
     errors += _widget_left_out(plan, state)
     # A line of `assumed` saying a thing here is missing (F1763): sent back once with what is true.
     errors += await _said_missing(plan, ws, state)
+    # A rule of theirs for what a step writes, reworded or left out (F1887): sent back once, then said on the card.
+    errors += persons_rules.issues(plan, state)
     errors += await _knowledge_parts(plan, ws)
     errors += _knowledge_unread(plan, ws)
     # The person's own server first (F1225): a connected one's name is what its agents' `servers` are held to.
@@ -1289,7 +1416,8 @@ async def _practised(plan: O.Plan, ws: Workspace, state: dict) -> tuple[list[str
 
 async def _vault_shape_text(path: str) -> str | None:
     """A Vault file the workspace has, read for the practice run's shape of it (F1619 D3): read here, read-only, as
-    `read_vault` reads it; only its columns or keys and their types are kept, never sent anywhere."""
+    `read_vault` reads it. Only its column or key names and their types are kept: the names may be said to the
+    planner (F1878), a row's values never leave here."""
     import asyncio
 
     from core.vault_tools import _get_text
@@ -3400,6 +3528,7 @@ async def check_build(args: dict, server_module: Any, events: list[dict]) -> dic
     plan.off += [off_a_path_words(p, arm) for p, arm in parts_off_a_path(plan)]
     # The start they asked for that it cannot make, said with why (F1645).
     plan.off += [o for o in start_off(plan) if o not in plan.off]
+    plan.off += [line for line in persons_rules.card_lines(plan, state) if line not in plan.off]
     review = render(plan, agent_names=names)
     if answer.get("outcome") == "replan" and answer.get("refused"):
         # A save refused after the yes (F1295): why it is asked again, in the save's own words.

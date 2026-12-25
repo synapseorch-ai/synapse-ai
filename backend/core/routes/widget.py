@@ -334,7 +334,9 @@ async def widget_chat(
             # (F49). A visitor is not a member: their `@[path]` must not read
             # the vault, and their turn holds only the tools the owner ticked —
             # the task copies this context, so the scope outlives the block.
-            scope = _visitor.VisitorScope("widget", frozenset(_visitor.clean_tools(widget.get("visitor_tools"))))
+            scope = _visitor.VisitorScope("widget", frozenset(_visitor.clean_tools(widget.get("visitor_tools"))),
+                                          lead_board=_visitor.clean_id(widget.get("lead_board")),
+                                          origin=str(widget.get("id") or ""))
             with _visitor.scope(scope):
                 turn.start(_chat._event_stream(visitor_turn, _server, None, expand_mentions=False))
     except chat_turns.TurnAlreadyRunning:
@@ -539,6 +541,9 @@ class WidgetBody(BaseModel):
     #: The tools a visitor's turn may hold (F280). Nothing unless ticked; cleaned
     #: by the store (`core.visitor.clean_tools`), never shown to a visitor.
     visitor_tools: list[str] = Field(default_factory=list, max_length=_visitor.MAX_TOOLS)
+    #: "File leads on" (F1875): one shared board, by id, its visitors' turns may add a lead to, and nothing else.
+    #: Empty: none. Checked to be a shared board here when saved; never shown to a visitor.
+    lead_board: str = Field(default="", max_length=255)
 
     # Branding. Every one of these is a closed vocabulary validated in
     # `core.chat_widgets.branding`; the model only bounds the length so a

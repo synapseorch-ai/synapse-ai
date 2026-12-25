@@ -55,9 +55,9 @@ async def on(client):
 
 
 FIND = {"id": "find", "type": "retrieve", "name": "Find the answer", "does": "Searches the help docs",
-        "config": {"retrieve": {"kb_ids": ["help docs"], "query": "{{state.input}}"}}, "next": "answer"}
+        "config": {"retrieve": {"kb_ids": ["help docs"], "query": "{{state.user_input}}"}}, "next": "answer"}
 ANSWER = {"id": "answer", "type": "agent", "name": "Answer", "does": "Answers from what it found",
-          "agent": "Help desk", "prompt": "Answer {state.input} from {state.find}.", "next": "end"}
+          "agent": "Help desk", "prompt": "Answer {state.user_input} from {state.find}.", "next": "end"}
 
 
 def _plan(*parts: dict) -> dict:

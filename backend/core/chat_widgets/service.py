@@ -22,7 +22,7 @@ from core import visitor as _visitor
 #: What a person sets on a widget, as the screen's form sends it (`routes.widget.WidgetBody`). The logo is not here:
 #: it is bytes, on its own door (`set_logo`).
 FIELDS = ("name", "agent_id", "allowed_origins", "enabled", "greeting", "accent", "position", "launcher_label",
-          "title", "daily_message_cap", "visitor_tools", "font", "theme", "header_style", "launcher")
+          "title", "daily_message_cap", "visitor_tools", "font", "theme", "header_style", "launcher", "lead_board")
 
 
 class WidgetRefused(Exception):
@@ -53,7 +53,8 @@ def version(widget: dict) -> str:
     version as it was and a save made after them on the same screen is not refused. Nor `updated_at`: a save that
     changed nothing is the same widget, and a stamp to the second can't tell two saves in one second apart.
     """
-    saved = {field: _plain(widget.get(field)) for field in FIELDS}
+    # A field added since (F1875's lead board) counts only once set, so a widget without one keeps its version.
+    saved = {field: _plain(widget.get(field)) for field in FIELDS if field != "lead_board" or widget.get(field)}
     raw = json.dumps(saved, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
@@ -376,10 +377,28 @@ async def get(widget_id: str) -> dict:
     return widget
 
 
+#: Why a widget's "File leads on" was refused (F1875).
+NOT_A_LEAD_BOARD = ("“File leads on” must be a shared board in this workspace: pick one on the Boards screen, or "
+                    "leave it empty.")
+
+
+async def refuse_a_board_not_shared_here(board_id: str) -> None:
+    """A widget's lead board is a shared board here, or none (F1875): never a workflow's, a schedule's or Synapse AI's
+    own board, whose cards are another job's."""
+    if not board_id:
+        return
+    from core.store import boards as _boards
+
+    board = await _boards.get_board(board_id)
+    if board is None or board.scope != "shared":
+        raise WidgetRefused(NOT_A_LEAD_BOARD, 422)
+
+
 async def create(payload: dict) -> dict:
     """A new widget, as the screen's form makes it."""
     fields = body(payload)
     await refuse_an_unpublishable_agent(fields["agent_id"])
+    await refuse_a_board_not_shared_here(fields["lead_board"])
     return await _store.save_widget(fields)
 
 
@@ -393,6 +412,7 @@ async def replace(widget_id: str, payload: dict, *, seen: str | None = None) -> 
     await get(widget_id)
     fields = body(payload)
     await refuse_an_unpublishable_agent(fields["agent_id"])
+    await refuse_a_board_not_shared_here(fields["lead_board"])
 
     def still_what_was_read(stored: dict | None) -> None:
         if stored is None:
@@ -420,6 +440,8 @@ async def update(widget_id: str, changes: dict) -> dict:
     fields = changed(widget)
     if "agent_id" in changes:
         await refuse_an_unpublishable_agent(fields["agent_id"])
+    if "lead_board" in changes:
+        await refuse_a_board_not_shared_here(fields["lead_board"])
     written = await _store.change_widget(widget_id, changed)
     if written is None:
         raise WidgetRefused("No such widget.", 404)

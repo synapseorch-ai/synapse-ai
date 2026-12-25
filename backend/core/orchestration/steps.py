@@ -312,6 +312,10 @@ def _no_answer_reason(step_name: str, no_answer: dict) -> str:
         names = " or ".join(no_answer.get("tools") or [])
         return (f"Agent step '{step_name}' ended without calling {names}, which is how it finishes: it answered in "
                 "words instead, after being reminded.")
+    if no_answer.get("why") == "written_calls":
+        # Its model wrote its calls out as text, and again after being told how (F1883): none of them ran.
+        return (f"Agent step '{step_name}' stopped without an answer: its model wrote its tool calls out as text "
+                "instead of making them, even after being told how, so none of them ran.")
     if no_answer.get("why") == "spend_limit":
         return (f"Agent step '{step_name}' stopped without an answer: another step would pass its team's spend "
                 f"limit (${float(no_answer.get('limit_usd') or 0):g}).")
@@ -713,9 +717,11 @@ class AgentStepExecutor:
                 from core.boards import resolve as _board_resolve
                 await _board_resolve.release(board_holder, settings=None, why="the step ended", run_id=run.run_id)
 
-        if no_answer is not None and no_answer.get("why") == "no_finish" and step.finish_fallback is not None:
-            # It answered in words after its reminder, and the step says what it ends with then (F958): code's object,
-            # marked so, never the agent's words as if they were its finish.
+        if (no_answer is not None and no_answer.get("why") in ("no_finish", "written_calls")
+                and step.finish_fallback is not None):
+            # It answered in words after its reminder, or wrote its calls out as text twice (F1883), and the step says
+            # what it ends with then (F958): code's object, marked so, never the agent's words as if they were its
+            # finish.
             final_response, no_answer = {**step.finish_fallback, "fallback": True}, None
         if no_answer is not None:
             # A turn that ended without an answer fails the step with why, as a
@@ -3646,18 +3652,26 @@ _NO_NETWORK_ERRORS = re.compile(
 )
 
 
-async def _vault_files_for(paths: list[str]) -> dict[str, str]:
+async def _vault_files_for(paths: list[str]) -> dict[str, str | None]:
     """The text of each Vault file a transform reads with `read_vault` (F1227), read before it runs through the vault
     tools' own read (the Vault's path rule, the blob store a host overlays, their size limit), so the same code reads
-    the same file in Docker, on the host and on a fleet's Lambda. A file it cannot read fails the step, named."""
-    from core.vault_tools import _get_text
+    the same file in Docker, on the host and on a fleet's Lambda.
 
-    files: dict[str, str] = {}
+    A path with no file is None (F1879): it reaches the code as missing, and `read_vault` raises FileNotFoundError
+    when the code calls it. A log a later step writes is not there on a workflow's first run, and code that starts
+    without it catches that; failing the step here, before the code ran, meant its `try` never saw it. Any other file
+    it cannot read (the path rule, the size limit, a read that breaks) still fails the step, named."""
+    from core.vault_tools import NOT_FOUND, _get_text
+
+    files: dict[str, str | None] = {}
     for path in paths:
         text, error = await asyncio.to_thread(_get_text, path)
-        if error:
+        if error and error.startswith(NOT_FOUND):
+            files[path] = None
+        elif error:
             raise RuntimeError(f"read_vault({path!r}): {error}")
-        files[path] = text or ""
+        else:
+            files[path] = text or ""
     return files
 
 

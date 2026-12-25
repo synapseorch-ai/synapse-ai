@@ -1682,7 +1682,7 @@ class TestTheBuildersAnswerNamesWhatFinishBuildRemoved:
         from core.orchestration import run_writes
 
         steps = {s["id"]: s for s in bundled_definitions()["orchestration"]["steps"]}
-        assert steps["step_summarize"]["print_content"] == "{{ state.run_changes }}"
+        assert steps["step_build_done"]["print_content"].startswith("{{ state.run_changes }}")
         state: dict = {}
         for action in ("created", "deleted"):
             run_writes.record(state, {"type": "resource_saved", "kind": "orchestration", "action": action,

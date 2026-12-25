@@ -140,6 +140,8 @@ PRIVATE_STATE_PREFIXES = (
     # That a plan went back once for a line of `assumed` saying a thing here is missing
     # (`build_plan.MISSING_SENT_BACK`, F1763).
     "_said_missing_sent_back",
+    # That a plan went back for a rule of the person's it reworded (`persons_rules.SENT_BACK`, F1887).
+    "_persons_rules_sent_back",
     # That a plan went back once for a step reading a tool's whole answer with no fields named
     # (`build_plan.USES_FIELDS_SENT_BACK`, F1705).
     "_uses_fields_sent_back",
@@ -157,6 +159,8 @@ PRIVATE_STATE_PREFIXES = (
     # That a plan went back once for a field a send reads that starts empty (`approved_sends.EMPTY_SAID`, F1753), and
     # for a value a send sends that its approval never shows (`approved_sends.UNSHOWN_SAID`, F1754).
     "_empty_start_said", "_unshown_send_said",
+    # That a plan went back once for a log it reads back and writes over (`kept_logs.SENT_BACK_KEY`, F1880).
+    "_log_written_over_sent_back",
 )
 
 

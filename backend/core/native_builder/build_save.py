@@ -201,9 +201,10 @@ def save_calls(plan: O.Plan, prompts: dict[str, str], state: dict) -> list[dict]
             calls.append({"tool": "create_board", "args": {"name": board["name"],
                                                            "description": board.get("description") or ""},
                           "makes": None, "kind": "board", "name": board["name"]})
-        calls.append({"tool": "give_board_access", "args": {"board": board["name"], "kind": "workflow",
-                                                            "id": main["id"], "access": "work"},
-                      "makes": None, "kind": "board_access", "name": board["name"]})
+        # Every workflow the build makes is given it, as its access list says (F1873), each after it is made.
+        calls += [{"tool": "give_board_access", "args": {"board": board["name"], "kind": entry["kind"],
+                                                         "id": entry["id"], "access": entry["access"]},
+                   "makes": None, "kind": "board_access", "name": board["name"]} for entry in board["access"]]
     if compiled.schedule:
         calls.append({"tool": "create_schedule",
                       "args": {k: v for k, v in compiled.schedule.items() if k in _SCHEDULE_ARGS and v is not None},

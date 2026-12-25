@@ -509,6 +509,11 @@ async def _event_stream(request, _server, resume_state: dict | None = None, *,
             # The model failed, not the app: the page points at Settings →
             # Models rather than only offering the same turn again (F182).
             frame['kind'] = 'model'
+            from core.model_failures import DID_NOT_FIT, was_cut
+            if was_cut(e):
+                frame['cut'] = True
+                if not e.reasoning:  # one that ran out while thinking says which setting gives it room
+                    frame['message'] = DID_NOT_FIT
         # The offer before the error: a page stops reading a turn at its error (F1018).
         if (offered := await _offer_after(None, frame)) is not None:
             yield f"data: {json.dumps(offered)}\n\n"
