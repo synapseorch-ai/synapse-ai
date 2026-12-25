@@ -303,6 +303,9 @@ class ModelRate:
     side: str
     input_per_1m: float
     output_per_1m: float
+    #: Whether it reasons, billed as output, where whoever prices it knows; None: read from its name. A host's own
+    #: model says nothing by its name, so its thinking was left out of the top figure (F1890).
+    thinks: bool | None = None
 
 
 #: A model's rate, or None when nothing prices it (unknown is not free: F63).
@@ -346,6 +349,10 @@ def model_cost(kind: str, rate: ModelRate, *, prompt: int = 0, thinks: bool = Fa
         (read[i] * rate.input_per_1m + wrote[i] * rate.output_per_1m) / 1_000_000
         for i in (0, 1)
     )
+
+
+def _thinks(model: str, rate: ModelRate) -> bool:
+    return supports_native(model) if rate.thinks is None else rate.thinks
 
 
 @dataclass
@@ -402,10 +409,10 @@ def models(
         def price(step: Mapping[str, Any], side: str = side) -> tuple[float, float]:
             model, rate = resolved.get(str(step.get("id")), (None, None))
             low, high = model_cost(_kind(step), rate, prompt=prompt_tokens(step, agents),
-                                   thinks=supports_native(model)) \
+                                   thinks=_thinks(model, rate)) \
                 if rate is not None and rate.side == side else (0.0, 0.0)
             counted = tasks(step, agents)
-            on_side = [model_cost("agent", r) for _, r in members.get(str(step.get("id")), [])
+            on_side = [model_cost("agent", r, thinks=_thinks(m, r)) for m, r in members.get(str(step.get("id")), [])
                        if r is not None and r.side == side]
             if counted is not None and on_side:
                 # The fewest tasks at the cheapest members' low (a team: one each), the most at the dearest's high.
