@@ -488,6 +488,9 @@ export default function WidgetChat({
 
       if (!response.ok || !response.body) {
         const detail = (await response.json().catch(() => ({}))).detail;
+        // Said here, so the ending below does not say a second, vaguer thing
+        // under it (F1897).
+        seen.answered = true;
         setMessages((m) => [
           ...m,
           { role: 'assistant', text: detail || 'Something went wrong. Please try again.', failed: true },
