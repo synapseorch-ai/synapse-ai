@@ -35,9 +35,21 @@ class TestWhatMintsANewRubricVersion:
         again = await evals_store.save_rubric({**first, "name": "Renamed"})
         assert again["version"] == 1
 
-    async def test_rewording_the_description_does_not_bump(self):
+    async def test_rewording_the_description_bumps(self):
+        """The judge reads the description as guidance for every criterion, so
+        scores from before and after a rewording answer two questions (F1896)."""
         first = await evals_store.save_rubric(_rubric())
         again = await evals_store.save_rubric({**first, "description": "Reworded"})
+        assert again["version"] == 2
+
+    async def test_space_around_the_description_does_not_bump(self):
+        first = await evals_store.save_rubric(_rubric())
+        again = await evals_store.save_rubric({**first, "description": f"\n{first['description']}  "})
+        assert again["version"] == 1
+
+    async def test_a_rubric_saved_before_it_had_a_description_does_not_bump(self):
+        first = await evals_store.save_rubric({**_rubric(), "description": ""})
+        again = await evals_store.save_rubric({k: v for k, v in first.items() if k != "description"})
         assert again["version"] == 1
 
     async def test_retuning_the_thresholds_does_not_bump(self):
