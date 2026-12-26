@@ -31,7 +31,7 @@ from core.product_tools.roles import Role
 def judged(monkeypatch):
     seen: list[str] = []
 
-    async def score(run, orch, settings, *, suite_run_id=None):
+    async def score(run, orch, settings, *, suite_run_id=None, case_notes=None):
         seen.append(run.run_id)
 
     monkeypatch.setattr(scoring, "score_run", score)

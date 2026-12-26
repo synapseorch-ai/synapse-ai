@@ -43,6 +43,7 @@ its run id and the way to run it; the host admits it, runs it, and may refuse it
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import types
 import uuid
@@ -100,6 +101,17 @@ class CaseRefused(Exception):
 
 def new_suite_run_id() -> str:
     return f"esr_{uuid.uuid4().hex[:12]}"
+
+
+def case_run_id(suite_run_id: str, index: int) -> str:
+    """The id of the run of a set's case at `index`."""
+    return f"suite_{suite_run_id}_{index}"
+
+
+def case_of_run(run_id: str) -> tuple[str, int] | None:
+    """`case_run_id` read back: the suite run and the case's place, or None for a run no golden set started."""
+    found = re.fullmatch(r"suite_(.+)_(\d+)", run_id or "")
+    return (found[1], int(found[2])) if found else None
 
 
 async def cancel(suite_run_id: str) -> bool:
@@ -266,7 +278,7 @@ async def _run_cases(suite_run_id, orch_data, cases, server_module, run_case, at
         if await _stop_requested(suite_run_id):
             stopped = True
             break
-        run_id = f"suite_{suite_run_id}_{index}"
+        run_id = case_run_id(suite_run_id, index)
 
         async def go(run_id: str = run_id, case: dict = case) -> None:
             orch = Orchestration.model_validate(orch_data)
@@ -274,6 +286,9 @@ async def _run_cases(suite_run_id, orch_data, cases, server_module, run_case, at
             # The seam `_score_run` reads, so this case's verdict is
             # findable as part of this suite rather than only as a run.
             engine.eval_suite_run_id = suite_run_id
+            # What the case checks, for the judge alone (F1895): never in the
+            # run's state, where the agent under test would read it.
+            engine.eval_case_notes = case.get("notes") or ""
             task, events = spawn_engine_run(
                 engine.run(case.get("input", ""), run_id, session_id=session_id), run_id
             )

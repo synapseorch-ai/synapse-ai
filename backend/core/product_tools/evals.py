@@ -389,7 +389,7 @@ _CRITERIA = {"type": "array", "maxItems": 20, "items": {"type": "object", "prope
     "guidance": {"type": "string", "description": "What a good answer does, for the judge."}}, "required": ["name"]}}
 _CASES = {"type": "array", "maxItems": 100, "items": {"type": "object", "properties": {
     "name": {"type": "string"}, "input": {"type": "string", "description": "What the run starts with."},
-    "notes": {"type": "string", "description": "What a good result does, for the person reading scores."}},
+    "notes": {"type": "string", "description": "What a good result does: the judge reads it when it scores this case."}},
     "required": ["input"]}}
 
 

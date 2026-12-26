@@ -180,8 +180,12 @@ def _step_traces(run) -> list[str]:
     return out
 
 
-def build_prompt(run, rubric: dict, *, result_key: str = "") -> str:
-    """The judge's instructions. Ends with the output contract, not the data."""
+def build_prompt(run, rubric: dict, *, result_key: str = "", case_notes: str = "") -> str:
+    """The judge's instructions. Ends with the output contract, not the data.
+
+    `case_notes` is what a golden case's author wrote it to check (F1895). The rubric is the same for every case, so
+    without them the judge can't tell a case written to be refused from one written to be answered.
+    """
     scale = rubric.get("scale") or {"min": 0.0, "max": 10.0}
     lo, hi = scale.get("min", 0.0), scale.get("max", 10.0)
 
@@ -205,11 +209,19 @@ def build_prompt(run, rubric: dict, *, result_key: str = "") -> str:
     guidance = rubric.get("description") or ""
     guidance_block = f"EVALUATION GUIDANCE:\n{guidance}\n\n" if guidance else ""
 
+    notes = (case_notes or "").strip()
+    notes_block = (
+        f"WHAT THIS TEST CASE CHECKS:\n{notes}\n"
+        f"This was written with the case, before the run. Where a criterion bears on it, "
+        f"judge that criterion by whether the run did this.\n\n"
+    ) if notes else ""
+
     return (
         f"{guidance_block}"
         f"Score the workflow run below against each criterion, on a scale from "
         f"{lo} to {hi}.\n\n"
         f"CRITERIA:\n{criteria_text}\n\n"
+        f"{notes_block}"
         f"{_evidence(run, result_key)}\n\n"
         f"Also give each step its own score on the same scale, so the weakest "
         f"part of the run can be identified. Step ids: {steps_line}\n\n"
@@ -355,7 +367,8 @@ def parse_verdict(
     }
 
 
-async def judge_run(run, rubric: dict, settings: dict, *, result_key: str = "") -> dict | None:
+async def judge_run(run, rubric: dict, settings: dict, *, result_key: str = "",
+                    case_notes: str = "") -> dict | None:
     """Score one run. Returns the verdict, or None if the judge did not answer.
 
     The call is attributed with `source="orchestration:judge"` and the run's own
@@ -375,7 +388,7 @@ async def judge_run(run, rubric: dict, settings: dict, *, result_key: str = "") 
     if model.strip().lower() == "default":
         model = settings.get("model", "mistral")
 
-    prompt = build_prompt(run, rubric, result_key=result_key)
+    prompt = build_prompt(run, rubric, result_key=result_key, case_notes=case_notes)
     started = time.time()
     try:
         text = await asyncio.wait_for(

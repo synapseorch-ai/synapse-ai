@@ -737,7 +737,8 @@ function RubricDetail({
                         </Button>
                         {draft.version !== undefined && (
                             <Muted className="block text-xs">
-                                Changing a criterion, a weight or the scale starts version {draft.version + 1}.
+                                Changing what the judge keeps in mind, a criterion, a weight or the scale starts
+                                version {draft.version + 1}.
                                 Earlier scores stay on version {draft.version} and are not rewritten —
                                 the trend shows a break rather than comparing across the change.
                             </Muted>
@@ -1202,11 +1203,11 @@ function SetDetail({
                                             setDraft({ ...draft, cases: next });
                                         }}
                                     />
-                                    {/* For the person reading the set; the judge never sees it (F509). */}
+                                    {/* The judge reads it with the case (F1895); the workflow under test never does. */}
                                     <Input
                                         size="sm"
                                         aria-label={`Case ${index + 1} notes`}
-                                        placeholder="Notes: what this case checks (optional)"
+                                        placeholder="Notes: what this case checks. The judge reads this (optional)"
                                         value={c.notes ?? ""}
                                         onChange={(e) => {
                                             const next = [...draft.cases];

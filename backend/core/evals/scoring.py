@@ -49,12 +49,44 @@ async def rubric_for_orchestration(orch) -> dict | None:
     return await _store.get_rubric(rubric_id)
 
 
-async def score_run(run, orch, settings: dict, suite_run_id: str | None = None) -> dict | None:
+async def notes_for_run(run) -> str:
+    """The notes of the golden case `run` ran, "" for any other run (F1895).
+
+    So a case scored again is asked what it was asked the first time. The set
+    may have been edited since, and its cases moved: only a case that still has
+    the run's own input is this run's, the one at its place first.
+    """
+    from core.evals.suites import case_of_run
+
+    place = case_of_run(run.run_id)
+    if place is None:
+        return ""
+    suite_run_id, index = place
+    try:
+        from core.store import evals as _evals_store
+        ran = await _evals_store.get_suite_run(suite_run_id)
+        suite = await _store.get_suite(ran["suite_id"]) if ran else None
+    except Exception as exc:
+        _log.warning(f"case notes lookup failed for run '{run.run_id}': {exc}")
+        return ""
+    cases = (suite or {}).get("cases") or []
+    asked = (run.shared_state or {}).get("user_input")
+    for case in [*cases[index:index + 1], *cases]:
+        if case.get("input") == asked:
+            return case.get("notes") or ""
+    return ""
+
+
+async def score_run(run, orch, settings: dict, suite_run_id: str | None = None,
+                    case_notes: str | None = None) -> dict | None:
     """Judge one finished run and record the verdict. Returns it, or None.
 
     None means "not scored" for any reason — no rubric bound, not terminal, the
     judge did not answer — and is never an error. The caller has nothing to do
     about it either way.
+
+    `case_notes` are the golden case's, from the set running it. A caller that
+    judges a finished run again has only the run, so None looks them up.
     """
     if run.status not in TERMINAL_STATUSES:
         return None
@@ -66,7 +98,9 @@ async def score_run(run, orch, settings: dict, suite_run_id: str | None = None) 
     result_key = getattr(orch, "result_key", None) or (
         orch.get("result_key") if isinstance(orch, dict) else None
     ) or ""
-    verdict = await _judge.judge_run(run, rubric, settings, result_key=result_key)
+    if case_notes is None:
+        case_notes = await notes_for_run(run)
+    verdict = await _judge.judge_run(run, rubric, settings, result_key=result_key, case_notes=case_notes)
     if verdict is None:
         return None
 
