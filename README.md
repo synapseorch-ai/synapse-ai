@@ -36,6 +36,18 @@ irm https://synapseorch.com/install.ps1 | iex            # Windows (PowerShell)
 It brings its own Python (and Node.js, if yours is missing or older than 20.9), needs no sudo, keeps everything in
 `~/.synapse`, and ends with a link to open. [pip, npm and Docker ↓](#more-ways-to-install)
 
+## Watch it run a small business
+
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=MTzlzpt1U38">
+    <img src="https://raw.githubusercontent.com/synapseorch-ai/synapse-ai/master/.github/assets/readme/build-film.jpg" alt="Watch on YouTube (12:25): I Built an AI Team to Run a Small Business, in Plain English" width="720" />
+  </a>
+</p>
+
+Orders, support tickets, a website chat and a weekly newsletter for a coffee roaster, each set up in plain English. The
+shop is made up; the runs and the emails are real, and every email waits for a yes. The agents' model calls came to just
+under 2¢ on Claude Haiku 5.5. Synapse AI, which built it all, ran on a Claude Code subscription and isn't in that figure.
+
 ## Your first workflow, without an account
 
 1. **Choose a model when the installer asks "Which AI should Synapse use?"** Synapse AI, the assistant that builds
