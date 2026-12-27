@@ -253,6 +253,39 @@ def shown_inputs(arguments: Any) -> dict[str, str]:
     return out
 
 
+#: A last part that names no value by itself (`draft_reply.text`): the one before it does.
+_NAMES_NOTHING = frozenset({"text", "output", "result", "response", "value", "content", "data"})
+#: A word before a reference that already stands where "the" would.
+_HAS_ITS_ARTICLE = re.compile(r"\b(?:the|an?|this|that|your|my|our|their|his|her|its)\s+$", re.I)
+
+
+def values_in_words(text: str) -> str:
+    """`text` with each value it takes from the run or the workspace said by its name ("the customer email"), not in
+    the braces it is written in (F1901): the card is read before there is a run to fill them. For the card only; the
+    step keeps its own text. A bare `{{name}}` is left as written, as the engine leaves it."""
+    from core.templating import REF, one_form
+
+    text = one_form(text)
+
+    def named(m: re.Match[str]) -> str:
+        space, _, path = m.group(1).partition(".")
+        parts = [p for p in path.split(".") if p and not p.isdigit()]
+        if space not in ("state", "global") or not parts:
+            return m.group(0)
+        if space == "state" and parts == ["user_input"]:
+            return "the run's message"
+        name = parts[-2] if len(parts) > 1 and parts[-1].casefold() in _NAMES_NOTHING else parts[-1]
+        words = " ".join(re.split(r"[_\-]+", name)).strip()
+        return words if _HAS_ITS_ARTICLE.search(text[:m.start()]) else f"the {words}"
+
+    return REF.sub(named, text)
+
+
+def _human_step(s: Step, _ctx: _Ctx) -> str:
+    asks = values_in_words((s.prompt or "").strip())
+    return "stops and asks you" + (f': "{asks}"' if asks else "")
+
+
 def _tool_step(s: Step, ctx: _Ctx) -> str:
     said = ctx.titles.get(s.tool or "") or title_of(s.tool or "")
     shown = shown_inputs((s.config or {}).get("tool_arguments"))
@@ -267,7 +300,7 @@ _STEP: dict[str, Callable[[Step, _Ctx], str]] = {
     "evaluator": lambda s, _c: "a model scores the result before it goes on",
     "transform": lambda s, _c: "runs its Python code, shown below, on what the run has so far",
     "extract_json": lambda s, _c: "pulls fields out of the result before it",
-    "human": lambda s, _c: "stops and asks you" + (f': "{s.prompt.strip()}"' if (s.prompt or "").strip() else ""),
+    "human": _human_step,
     "if_else": lambda s, _c: "goes one of two ways" + (f", on: {s.condition.strip()}"
                                                        if (s.condition or "").strip() else ""),
     "switch": lambda s, _c: f"picks one of {len(s.branches or {}) or 'its'} routes",
