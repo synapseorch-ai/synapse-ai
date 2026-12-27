@@ -3471,7 +3471,8 @@ async def check_build(args: dict, server_module: Any, events: list[dict]) -> dic
     # Every part of the ask (F1515, eb's QA B13): what this plan does not do is said with why, never dropped; one they
     # asked to run once after it is built is a Run card after the save, pressed by them, since a run spends credits.
     widget_said(plan, state)
-    not_done = [f"{' '.join(a.part.split())}: {' '.join((a.why_not or '').split())}" for a in plan.asked
+    # Each reason without its own closing stop, so no line ends ".." (F1903, as the change card's F1670).
+    not_done = [f"{' '.join(a.part.split())}: {' '.join((a.why_not or '').split()).rstrip(' .;')}" for a in plan.asked
                 if a.how == "not_done" and (a.why_not or "").strip()]
     said += [f"Not in this plan: {n}." for n in not_done]
     if any(a.how == "run_once" for a in plan.asked):

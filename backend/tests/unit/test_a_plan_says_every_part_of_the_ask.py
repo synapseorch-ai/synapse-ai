@@ -18,6 +18,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from test_a_build_is_saved_in_code import (  # noqa: F401  (workspace: its autouse fixture)
     CHECK,
     TELL,
@@ -50,6 +52,20 @@ async def test_a_part_not_done_is_said_on_the_card_and_after_the_save(client):
     out, _ = await _call("save_build", {}, run)
     assert out["outcome"] == "saved", out
     assert "Not in this plan: post it on Twitter too" in out["effect"], out["effect"]
+
+
+@pytest.mark.parametrize("end", ["", ".", ". ", ";"])
+async def test_a_reason_with_its_own_full_stop_gets_no_second_one(client, end):
+    """The build's twin of the change card's rule (F1670, F1903): one full stop, in the plan's words, on the card and
+    after the save."""
+    parts = [*PARTS[:2], {**PARTS[2], "why_not": f"nothing here posts to Twitter yet: connect it on Apps first{end}"}]
+    run, checked = await _reviewed(_plan(CHECK, TELL, agents=[WRITER], asked=parts))
+    line = "post it on Twitter too: nothing here posts to Twitter yet: connect it on Apps first"
+    assert f"Not in this plan: {line}. " in f"{checked['say']} ", checked["say"]
+    assert f"- {line}\n" in checked["review"], checked["review"]
+    await _yes(run)
+    out, _ = await _call("save_build", {}, run)
+    assert f"Not in this plan: {line}." in out["effect"] and "first.." not in out["effect"], out["effect"]
 
 
 async def test_run_it_once_is_a_run_card_after_the_save(client):
