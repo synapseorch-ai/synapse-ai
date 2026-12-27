@@ -62,7 +62,7 @@ async def of(plan: O.Plan, ws: Workspace) -> Estimate:
         entry = menu.get(model)
         if entry is None or entry.price_in is None or entry.price_out is None:
             return None
-        return walk.ModelRate(_SIDE, entry.price_in, entry.price_out)
+        return walk.ModelRate(_SIDE, entry.price_in, entry.price_out, thinks=entry.thinks)
 
     built = compile_plan(plan, existing_agents=dict(ws.agents), mint=placeholder_mint(), orch_id="orch_estimate")
     agents = {**ws.agents, **{a["id"]: a for a in built.agents}}

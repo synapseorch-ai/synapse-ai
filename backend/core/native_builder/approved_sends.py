@@ -129,7 +129,7 @@ def _workflows(plan: O.Plan) -> list[list[O.Step]]:
 
 async def _what_it_takes(name: str, plan: O.Plan, ws: Any, server_module: Any) -> tuple[Any, bool]:
     """A tool's input schema and whether it only reads: a tool the build makes by its call's method, one here by its
-    tags or the read-only hint it declares (`grounded.reads_only`, Part 1's rule for links)."""
+    tags or the read-only hint it declares (`grounded.reads_only`, Part 1's rule for links), or by its code."""
     from core.native_builder.build_save import made_schema
 
     made = next((t for t in plan.tools if t.name == name and t.status == "found" and t.via == "http_tool" and t.api),
@@ -143,12 +143,13 @@ async def _what_it_takes(name: str, plan: O.Plan, ws: Any, server_module: Any) -
     try:
         from core.orchestration.grounded import reads_only
         from core.routes.tools import load_custom_tools
-        from core.tools import resolve_one_tool
+        from core.tools import custom_virtual_tool, resolve_one_tool
 
         custom = await load_custom_tools()
         own = next((c for c in custom if isinstance(c, dict) and c.get("name") == name), None)
         tool = None if own is not None else await resolve_one_tool(server_module, name, {"tools": [name]}, custom)
-        return schema, reads_only(tool, own)
+        # A Python tool whose code only calculates sends nothing (F1892), whatever a model fills it with.
+        return schema, reads_only(tool, own) or (own is not None and custom_virtual_tool(own).calculates)
     except Exception:  # noqa: BLE001 — not knowing whether it reads is held as a send, the safer side
         return schema, False
 

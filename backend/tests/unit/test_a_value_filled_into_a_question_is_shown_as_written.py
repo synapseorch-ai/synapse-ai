@@ -5,7 +5,7 @@ app drew the whole of it as Markdown, so a draft a model wrote with `**` marks a
 and clean on the card, while the send that read the same state value sent the marks as they were: what the person
 approved was not what went out.
 
-The rule: what the run filled in is shown character for character, its own marks and line breaks kept, and the
+The rule: a text the run filled in is shown character for character, its own marks and line breaks kept, and the
 author's own words keep reading as Markdown. The run says which is which. Its live event carries `prompt_parts`, and
 the run's read carries `human_prompt_parts`: the author's words and each filled value in order, which joined are the
 question exactly (`prompt`, `human_prompt`, which every other door reads as before). The app draws a filled value as a
@@ -70,10 +70,12 @@ class TestTheQuestionSaysWhichWordsWereFilledIn:
         state = {"draft": DRAFT, "card": {"to": "ana@example.com"}}
         variables = {"tone": "warm", "KEY": "not-a-real-key"}
         parts = question_parts(text, state, variables, {"KEY"})
-        assert "".join(p["text"] for p in parts) == render_state_refs(text, state, variables, {"KEY"})
+        # An object is the one value read another way: in plain lines, on lines of its own (F1894).
+        assert "".join(p["text"] for p in parts) == render_state_refs(text, state, variables, {"KEY"}).replace(
+            '{"to": "ana@example.com"}', "\nTo: ana@example.com\n")
         assert [p["text"] for p in parts if p.get("filled")] == [
             DRAFT, "warm", SECRET_NOT_SHOWN, "(no value yet: no step has written state.nothing)",
-            '{"to": "ana@example.com"}']
+            "\nTo: ana@example.com\n"]
         said = [p["text"] for p in parts if not p.get("filled")]
         assert said[0] == "Check **this**:\n\n" and any("kept {{ x }}" in s for s in said), \
             "the author's words, a bare reference left as written among them"

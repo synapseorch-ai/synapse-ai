@@ -2338,7 +2338,9 @@ class OrchestrationEngine:
             number = await evals_store.next_run_number(self.orch.id)
             if number != 1 and number % every:
                 return
-        await scoring.score_run(run, self.orch, load_settings(), suite_run_id=suite_run_id)
+        # A golden case's notes ride on the engine too (F1895); "" for every other run, so none is looked up.
+        await scoring.score_run(run, self.orch, load_settings(), suite_run_id=suite_run_id,
+                                case_notes=getattr(self, "eval_case_notes", None) or "")
 
     async def _write_memory_summaries(self, run: OrchestrationRun) -> None:
         """One session summary per memory-enabled agent that took part.

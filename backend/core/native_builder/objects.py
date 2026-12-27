@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from core.models_orchestration import StepType
@@ -332,6 +332,10 @@ class PlanPart(_Written):
                                                "some runs (e.g. only invoices over $1,000)")
 
 
+#: What only the person's press on the card sets (`Approvals.acts_without_asking`): dropped from what a planner writes.
+PERSONS_ONLY = "acts_without_asking"
+
+
 class PlanDraft(_Written):
     """What the planner writes (`submit_plan`)."""
 
@@ -372,6 +376,13 @@ class PlanDraft(_Written):
         "What this plan takes as so that the person did not say (F1600), one plain line each, said on the card under "
         "What I assumed for them to check: e.g. \"You type each invoice in\", \"Checked against general terms: add "
         "your terms document\""))
+
+    @field_validator("settings")
+    @classmethod
+    def _only_the_press_allows(cls, settings: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Without `PERSONS_ONLY` (F1893): it lets nothing act, and refused by name it held the card at "can't be saved"
+        after the person's own press had let the tool act."""
+        return {k: v for k, v in settings.items() if k != PERSONS_ONLY} or None if settings else settings
 
 
 # ── what code fills in ─────────────────────────────────────────────────────────────────────────────────────────────

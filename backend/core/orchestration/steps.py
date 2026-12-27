@@ -3115,7 +3115,9 @@ def render_state_refs(text: str, state: dict, variables: dict | None = None, sec
     `whole` (F1753, a field's starting value): None unless every reference names a value the person can be shown in
     full, so what names nothing, a secret or a file's excerpt is never offered as a value to send.
 
-    `question_parts` gives the same text in its parts, the author's words apart from each value filled in (F1828).
+    `question_parts` gives a Human step's question in its parts, the author's words apart from each value filled in
+    (F1828), and there an object or a list is plain lines (F1894). Here it stays JSON: a Print's text may be read by a
+    later step, and a field's label, options and starting value are matched and sent on as written.
     """
     if not isinstance(text, str) or "{{" not in text:
         return text
@@ -3126,7 +3128,11 @@ def render_state_refs(text: str, state: dict, variables: dict | None = None, sec
 def question_parts(text: str, state: dict, variables: dict | None = None,
                    secrets: Any = ()) -> list[dict] | None:
     """A person's question in its parts (F1828): `[{"text": <the author's words>}, {"text": <a value>, "filled":
-    True}, …]`, in order, which joined are `render_state_refs`'s text exactly. None when nothing is filled in.
+    True}, …]`, in order, which joined are the question. None when nothing is filled in.
+
+    They are `render_state_refs`'s text, but for an object or a list, held as one or as JSON text (a tool's result):
+    it reads as plain lines, a field to a line (`plain_lines`, F1894), since the person asked to approve it may not
+    read JSON. It starts a line of its own, and what the author wrote after it starts another.
 
     The app draws the author's words as Markdown and a filled value as written, character for character: a draft a
     model wrote with `**` marks was drawn bold on the approval card while the send sent the marks, so what the person
@@ -3136,7 +3142,7 @@ def question_parts(text: str, state: dict, variables: dict | None = None,
     if not isinstance(text, str) or "{{" not in text:
         return None
     parts: list[dict] = []
-    for piece, filled in _filled_in(text, state, variables, secrets) or []:
+    for piece, filled in _filled_in(text, state, variables, secrets, plain=True) or []:
         if not piece:
             continue
         if filled:
@@ -3149,14 +3155,16 @@ def question_parts(text: str, state: dict, variables: dict | None = None,
 
 
 def _filled_in(text: str, state: dict, variables: dict | None, secrets: Any, *,
-               whole: bool = False) -> list[tuple[str, bool]] | None:
+               whole: bool = False, plain: bool = False) -> list[tuple[str, bool]] | None:
     """`text` in pieces, each `(words, filled)`: the author's words as written, and what each reference to the run or
-    the workspace reads as, by `render_state_refs`'s rules. None when `whole` and a reference cannot be given whole."""
+    the workspace reads as, by `render_state_refs`'s rules. None when `whole` and a reference cannot be given whole.
+    `plain` lays an object or a list out in lines (F1894)."""
     from core import templating as _templating
     from core.secret_scrub import held_secrets
     from core.step_refs import MissingOutput, for_person, is_ref
 
     from .context import _not_there, ran_zero
+    from .plain_lines import plain_lines
 
     context = {"state": state, "global": variables or {}}
     held: set[str] | None = None
@@ -3191,11 +3199,19 @@ def _filled_in(text: str, state: dict, variables: dict | None, secrets: Any, *,
                 return _short(SECRET_NOT_SHOWN)
         if is_ref(value):
             return _short(for_person(value))  # an excerpt and the file, never the whole of it
+        if plain and (lines := plain_lines(value)) is not None:
+            return _on_its_own_lines(lines, match)
         if isinstance(value, (dict, list)):
             return json.dumps(value, ensure_ascii=False, default=str)
         if whole and value is None:
             raise _NotWhole("no value")
         return "" if value is None else str(value)
+
+    def _on_its_own_lines(lines: str, match: re.Match) -> str:
+        before, after = text[:match.start()], text[match.end():]
+        starts = not before.strip(" \t") or before.rstrip(" \t").endswith("\n")
+        ends = not after.strip(" \t") or after.lstrip(" \t").startswith(("\n", "\r"))
+        return ("" if starts else "\n") + lines + ("" if ends else "\n")
 
     pieces: list[tuple[str, bool]] = []
     at = 0

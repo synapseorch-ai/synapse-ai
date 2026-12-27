@@ -147,7 +147,8 @@ def test_claude_code_sends_nothing_of_its_own(capture, seeded, tmp_path):
     assert _leaks(body) == []
     assert "what does @" in json.dumps(body)          # the prompt itself went as written
     assert not seeded["hook_ran"].exists()
-    assert not (config / "projects").exists()          # no transcript
+    # No transcript. Newer versions make the folder and leave it empty.
+    assert [p for p in (config / "projects").rglob("*") if p.is_file()] == []
 
 
 @pytest.mark.skipif(not shutil.which("gemini"), reason="Gemini CLI is not installed")

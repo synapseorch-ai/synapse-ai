@@ -644,6 +644,12 @@ _register()
 _ACTS_WITHOUT_ASKING = re.compile(r"^#{1,6}\s*acts without asking\s*$", re.I | re.M)
 
 
+#: The one way a tool acts without asking, said where the check refuses one (F1893). Told that a plan could list the
+#: tool itself, a planner wrote a setting no plan has, and the card stayed "can't be saved" after the person's press.
+_THE_PRESS = ("Only the person can let it act without asking, by a press on the plan's card; nothing written in the "
+              "plan does.")
+
+
 def exempt_in_plan(plan: str) -> set[str]:
     """The tools the approved plan lets act without asking: the names in backticks under '## Acts without asking'."""
     match = _ACTS_WITHOUT_ASKING.search(plan or "")
@@ -682,11 +688,12 @@ def inside_workspace(tool: Any) -> bool:
 def acts(name: str, tool: Any) -> bool:
     """Whether the tool `name`, declared as `tool`, changes something outside this workspace: the plan check's one test
     (`acting_tool`), and a reply's cut where it was written as text (F1523, `react_engine._reply_kept`). The builder's
-    own reads, and a tool nothing provides, do not; anything undeclared does, as the policy treats it (TAG1)."""
+    own reads, a tool nothing provides, and a Python tool whose code only calculates (F1892) do not; anything undeclared
+    does, as the policy treats it (TAG1)."""
     from core.builder_access import READS
     from core.tools import tool_hints
 
-    if name in READS or tool is None or inside_workspace(tool):
+    if name in READS or tool is None or inside_workspace(tool) or getattr(tool, "calculates", False) is True:
         return False
     hints = tool_hints(tool, trusted=getattr(tool, "trusted", True))
     return not (hints.declared and hints.read_only)
@@ -772,8 +779,7 @@ async def unapproved(workflows: list[dict], agents: dict[str, dict], server_modu
                     # `own_steps`: on an update, only the steps it adds or changes are the build's own; what runs
                     # today and is left as it is gets a warning, never a refusal (SAI2's review, 1).
                     say(f"Step '{label}' runs `{name}`, which changes something outside this workspace, with nobody "
-                        "approving it first. Put a Human step before it; or, if the person said it may act without "
-                        "asking, the plan lists it under 'Acts without asking'.",
+                        f"approving it first. Put a Human step before it. {_THE_PRESS}",
                         own_steps is None or step.get("id") in own_steps)
             elif step.get("type") == "agent" and agent:
                 own = agent.get("id") in made_agents
@@ -795,8 +801,7 @@ async def unapproved(workflows: list[dict], agents: dict[str, dict], server_modu
                     if decide(tool, policy)[0] == "allow":
                         say(f"The agent '{agent.get('name')}' (step '{label}') can run `{name}`, which changes "
                             "something outside this workspace, without asking. Give it the policy "
-                            f"{{\"tool:{name}\": \"confirm\"}} (update_agent's tool_policy); or, if the person said it "
-                            "may act without asking, the plan lists it under 'Acts without asking'.", own)
+                            f"{{\"tool:{name}\": \"confirm\"}} (update_agent's tool_policy). {_THE_PRESS}", own)
     return issues, warnings
 
 

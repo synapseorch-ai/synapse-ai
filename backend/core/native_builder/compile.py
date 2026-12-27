@@ -30,7 +30,7 @@ from typing import Any, Callable
 
 from core.models_orchestration import Orchestration, StepConfig
 from core.native_builder import prompt_lint
-from core.native_builder.objects import Edit, Plan, PlanDraft, Step, arm_ends, settled
+from core.native_builder.objects import PERSONS_ONLY, Edit, Plan, PlanDraft, Step, arm_ends, settled
 from core.orchestration.read_shapes import read_steps
 
 _log = logging.getLogger(__name__)
@@ -838,6 +838,6 @@ def apply_edits(base: Plan, edits: list[Edit]) -> tuple[Plan, list[str]]:
                     setattr(plan, key, value)
                 elif key in SETTINGS:
                     plan.settings = {**(plan.settings or {}), key: value}
-                else:
+                elif key != PERSONS_ONLY:  # the person's press alone sets it (F1893): it changes nothing here
                     issues.append(f"set_meta cannot set '{key}': it sets title, summary, {', '.join(SETTINGS)}")
     return plan, issues

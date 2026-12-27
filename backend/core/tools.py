@@ -74,7 +74,8 @@ class VirtualTool:
     read from a database write.
     """
     def __init__(self, name, description, inputSchema, annotations=None, title=None,
-                 trusted: bool = True, custom: bool = False, origin: tuple[str, str] | None = None):
+                 trusted: bool = True, custom: bool = False, origin: tuple[str, str] | None = None,
+                 calculates: bool = False):
         self.name = name
         self.description = description
         self.inputSchema = inputSchema
@@ -90,6 +91,9 @@ class VirtualTool:
         #: The session that serves it and its name there, for a tool resolved from a server (`resolve_one_tool`); None
         #: for one made here. What says a tool is one of our own (F1608), where a name alone could be anyone's.
         self.origin = origin
+        #: A person's Python tool whose code, read as it is now, can only work on its inputs (F1892,
+        #: `python_tool.only_calculates`): the plan check asks for nobody before it. Its declared hints are unchanged.
+        self.calculates = calculates
 
 
 @dataclass(frozen=True)
@@ -176,10 +180,24 @@ def hinted(tool: dict, *, by_builder: bool = False) -> dict:
 
 def custom_virtual_tool(ct: dict) -> "VirtualTool":
     """A custom tool as the engine offers it, with the hints it was saved with (none for a tool saved before F488)."""
+    from core.python_tool import only_calculates
+
     return VirtualTool(ct["name"], ct.get("description", ""), ct.get("inputSchema") or {"type": "object"},
                        annotations=ct.get("annotations") if isinstance(ct.get("annotations"), dict) else None,
                        # A person's tags carry no mark; the builder's and a file's are a claim (F488, TAG1).
-                       trusted=not ct.get("annotations_by"), custom=True)
+                       trusted=not ct.get("annotations_by"), custom=True,
+                       calculates=not _said_to_act(ct) and only_calculates(ct))
+
+
+def _said_to_act(ct: dict) -> bool:
+    """Whether what a tool is tagged with keeps its approval whatever its code says (F1892): a person's own word that
+    it writes, or anyone's that it destroys. The builder's "reaches outside" is only every new Python tool's start."""
+    from core.tool_tags import tags_of
+
+    tags = tags_of(ct.get("annotations"))
+    if tags is None:
+        return False
+    return bool(tags.get("destructive")) or not (ct.get("annotations_by") or tags.get("read_only"))
 
 
 def tool_hints(tool, *, trusted: bool = True) -> ToolHints:

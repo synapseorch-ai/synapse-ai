@@ -10,11 +10,12 @@ rule that splits them.
 The one rule worth stating out loud
 -----------------------------------
 **A rubric's `version` is bumped only when the scoring surface changes**, and
-what counts as the scoring surface is `criteria` and `scale` — the things that
-determine what a number means. Renaming a rubric, rewording its description, or
-retuning `floor`/`drop` does not bump it, because none of those makes an older
-score incomparable: the thresholds decide what is *flagged*, not what is
-*measured*.
+what counts as the scoring surface is `criteria`, `scale` and `description` —
+the things that determine what a number means. The description is in it because
+the judge reads it, above the criteria, as its guidance for all of them (F1896).
+Renaming a rubric or retuning `floor`/`drop` does not bump it, because neither
+makes an older score incomparable: the thresholds decide what is *flagged*, not
+what is *measured*.
 
 Getting this wrong in either direction is a real cost. Bumping too eagerly
 fragments the history into windows too short to have a baseline, and the `drop`
@@ -39,7 +40,7 @@ JUDGE_COUNTS = "eval_judge_counts"
 
 #: The fields that decide what a score *means*. A change to any of them mints a
 #: new version — see the module docstring.
-SCORING_SURFACE = ("criteria", "scale")
+SCORING_SURFACE = ("criteria", "scale", "description")
 
 MAX_NAME_CHARS = 200
 MAX_TEXT_CHARS = 4_000
@@ -163,14 +164,15 @@ def scoring_surface(rubric: dict) -> tuple:
     does not echo an id back gets a freshly minted one from `clean_rubric`, so
     a pure rename bumped the version and fragmented the history into windows
     too short to have a baseline. What decides comparability is what the judge
-    is *asked* — the names, weights and guidance — and the scale it answers on.
+    is *asked* — the description, and each criterion's name, weight and guidance —
+    and the scale it answers on. Space around the description asks nothing new.
     """
     criteria = tuple(
         (c.get("name"), c.get("weight"), c.get("guidance"))
         for c in (rubric.get("criteria") or [])
     )
     scale = rubric.get("scale") or {}
-    return (criteria, scale.get("min"), scale.get("max"))
+    return (criteria, scale.get("min"), scale.get("max"), str(rubric.get("description") or "").strip())
 
 
 def _carry_criterion_ids(incoming: dict, existing: dict) -> None:

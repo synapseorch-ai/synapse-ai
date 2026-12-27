@@ -65,6 +65,9 @@ class ModelEntry:
     #: A host's own rank for its model (cloud's staff strength rank, given as `rank` through `with_host_facts`), higher
     #: first; None where the host ranks nothing. A host-ranked model runs first, ahead of every tier (`ordered`).
     host_rank: int | None = None
+    #: Whether it thinks, billed as output, where a host says so (F1890): what an estimate counts, and never what a
+    #: pick is made from (`reasoning`). None: read from its name.
+    thinks: bool | None = None
 
 
 @dataclass(frozen=True)
