@@ -756,6 +756,15 @@ def _pdf_markdown(data: bytes, url: str) -> str:
                        for b in doc.blocks if b.text.strip())
 
 
+def _select(element, selector: str) -> list:
+    """What a selector finds under `element`. Soup Sieve 3 refuses a `:has()` with a combinator in it, such as
+    `div:has(h2 a)`, unless asked not to: a schema written before still reads its page. The refusal guards against slow
+    matching, which 4.x no longer has; the release an older Python gets has no such flag and refuses nothing."""
+    import soupsieve
+
+    return element.select(selector, flags=getattr(soupsieve, "NOSTRICT", 0))
+
+
 class CssExtraction:
     """Repeating records from a page by CSS selectors: `baseSelector` finds each, `fields` (and `baseFields`, read off
     the record's own element) say what to take from it. The schema and output of crawl4ai's
@@ -773,7 +782,7 @@ class CssExtraction:
         from bs4 import BeautifulSoup
 
         records = []
-        for element in BeautifulSoup(html, "html.parser").select(self.schema["baseSelector"]):
+        for element in _select(BeautifulSoup(html, "html.parser"), self.schema["baseSelector"]):
             record = self._record(element, self.schema.get("baseFields", []), single=True)
             record.update(self._record(element, self.schema.get("fields", [])))
             if record:
@@ -796,7 +805,7 @@ class CssExtraction:
     def _field(self, element, f: dict):
         kind = f.get("type")
         if kind in ("nested", "list", "nested_list"):
-            matches = element.select(f["selector"])
+            matches = _select(element, f["selector"])
             if kind == "nested":
                 return self._record(matches[0], f["fields"]) if matches else {}
             return [self._record(el, f["fields"], single=kind == "list") for el in matches]
@@ -804,7 +813,7 @@ class CssExtraction:
 
     def _single(self, element, f: dict):
         if "selector" in f:
-            found = element.select(f["selector"])
+            found = _select(element, f["selector"])
             if not found:
                 return f.get("default")
             element = found[0]
