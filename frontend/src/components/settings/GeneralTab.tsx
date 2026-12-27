@@ -718,6 +718,12 @@ export function GeneralTab({
                                 />
                             </div>
 
+                            {loginEnabled && (
+                                <p className="text-xs text-text-faint">
+                                    A new password signs out every other browser. This one stays signed in.
+                                </p>
+                            )}
+
                             {loginFormError && (
                                 <p className="text-xs text-danger">{loginFormError}</p>
                             )}

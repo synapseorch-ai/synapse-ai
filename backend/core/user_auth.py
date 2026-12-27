@@ -31,10 +31,18 @@ def verify_password(plaintext: str, hashed: str) -> bool:
     return bcrypt.checkpw(plaintext.encode(), hashed.encode())
 
 
-def create_session_token(username: str) -> str:
+def password_fingerprint(password_hash: str) -> str:
+    """What a session carries of the password it was made with (F1904): one way and keyed, since the session is
+    readable by whoever holds it and the stored hash must not be."""
+    return hmac.new(get_jwt_secret().encode(), password_hash.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def create_session_token(username: str, password_hash: str) -> str:
+    """A login session. It is good for as long as `password_hash` is the stored one, 7 days at most."""
     now = int(time.time())
     payload = {
         "sub": username,
+        "pwf": password_fingerprint(password_hash),
         "iat": now,
         "exp": now + _EXP,
         "iss": "synapse",
@@ -42,12 +50,18 @@ def create_session_token(username: str) -> str:
     return jwt.encode(payload, get_jwt_secret(), algorithm=_ALG)
 
 
-def verify_session_token(token: str) -> Optional[str]:
-    try:
-        payload = jwt.decode(token, get_jwt_secret(), algorithms=[_ALG], options={"verify_iss": True}, issuer="synapse")
-        return payload.get("sub")
-    except Exception:
-        return None
+def password_unchanged(claims: dict, password_hash: Optional[str]) -> bool:
+    """Whether a login session was made with the password stored now (F1904), so changing it signs out every other
+    browser. One with no fingerprint is from before this rule: it can't be told from one made with an old password."""
+    made_with = claims.get("pwf")
+    return bool(made_with) and bool(password_hash) and hmac.compare_digest(
+        str(made_with), password_fingerprint(password_hash))
+
+
+def verify_session_token(token: str, password_hash: Optional[str]) -> Optional[str]:
+    """Who a login session signs in, or None: not ours, run out, or made with a password since replaced."""
+    claims = session_claims(token)
+    return claims.get("sub") if claims and password_unchanged(claims, password_hash) else None
 
 
 # ── The access link (login off) ─────────────────────────────────────────────

@@ -47,9 +47,9 @@ const nextConfig: NextConfig = {
   output: "standalone",
   env: {
     // Inlined at BUILD time, so only what is fixed for a build belongs here. The
-    // backend's address and the per-install secrets (SYNAPSE_INTERNAL_TOKEN,
-    // SYNAPSE_JWT_SECRET) are read from the live process.env instead: proxy.ts
-    // and route handlers run on Node, and read them at request time.
+    // backend's address and the per-install secret (SYNAPSE_INTERNAL_TOKEN) are
+    // read from the live process.env instead: proxy.ts and route handlers run
+    // on Node, and read them at request time.
     NEXT_PUBLIC_FRONTEND_PORT: _frontendPort,
   },
   experimental: {

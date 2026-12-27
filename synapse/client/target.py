@@ -117,13 +117,14 @@ def _login_settings() -> dict | None:
     return None
 
 
-def _session_user(token: str | None) -> str | None:
+def _session_user(token: str | None, password_hash: str) -> str | None:
+    """Who the kept session signs in; None once this install's password is another (F1904)."""
     if not token:
         return None
     from synapse import _store
     _store.prepare()
     from core.user_auth import verify_session_token
-    return verify_session_token(token)
+    return verify_session_token(token, password_hash)
 
 
 @dataclass
@@ -152,7 +153,7 @@ class Target:
         login = _login_settings()
         if login is None:
             return
-        if _session_user(self._entry().get("session")) != login["login_username"]:
+        if _session_user(self._entry().get("session"), login["login_password_hash"]) != login["login_username"]:
             raise CliError("This Synapse has login turned on. Run `synapse login` first.")
 
     def ensure_key(self) -> None:

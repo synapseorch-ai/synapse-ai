@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from services.google import get_auth_url, finish_auth
 from core.config import load_settings
 from core.internal_auth import signed_in
-from core.user_auth import verify_password, create_session_token, verify_session_token
+from core.user_auth import verify_password, create_session_token
 
 router = APIRouter()
 
@@ -57,10 +57,10 @@ async def auth_status(request: Request):
 
     The proxy (frontend/src/proxy.ts) forwards the `synapse_session` cookie via
     the `X-Synapse-Session` header. The backend is the single owner of
-    SYNAPSE_JWT_SECRET, so `authenticated` is the authoritative gate when the
-    proxy's local JWT fast-path can't verify (e.g. the frontend process has a
-    different/empty secret). `verify_session_token` never raises, so a missing
-    backend secret yields `authenticated: false` rather than a 500.
+    SYNAPSE_JWT_SECRET and of the stored password, so `authenticated` is the
+    gate: the proxy checks no session itself (F1904). `session_ok` never raises
+    on a token, so a missing backend secret yields `authenticated: false`
+    rather than a 500.
     """
     s = load_settings()
     login_enabled = s.get("login_enabled", False)
@@ -120,7 +120,7 @@ async def user_login(body: LoginRequest):
         raise HTTPException(status_code=500, detail="Login is enabled but credentials are not configured")
     if body.username != stored_username or not verify_password(body.password, stored_hash):
         raise HTTPException(status_code=401, detail="Invalid username or password")
-    return {"success": True, "token": create_session_token(body.username)}
+    return {"success": True, "token": create_session_token(body.username, stored_hash)}
 
 
 @router.post("/api/auth/logout")

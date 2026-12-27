@@ -2,31 +2,28 @@
  * Next.js Proxy (formerly Middleware)
  * -----------------------------------
  * Runs on the Node.js runtime (Next 16: proxy.ts defaults to Node, unlike the
- * legacy Edge middleware). This is REQUIRED so that SYNAPSE_INTERNAL_TOKEN and
- * SYNAPSE_JWT_SECRET are read from the live process.env at request time. These
- * secrets are generated per-install at runtime and must NOT be inlined at build
- * time (see next.config.ts — they are deliberately omitted from the `env` block).
+ * legacy Edge middleware). This is REQUIRED so that SYNAPSE_INTERNAL_TOKEN is
+ * read from the live process.env at request time. It is generated per-install
+ * at runtime and must NOT be inlined at build time (see next.config.ts — it is
+ * deliberately omitted from the `env` block).
  *
  * 1. Injects X-Synapse-Internal header for backend-proxied routes.
  * 2. Enforces login gate: redirects unauthenticated users to /login
  *    when login_enabled is configured in Synapse settings.
  *
  * Auth flow (per request):
- *   a. Check `synapse_session` cookie → verify JWT locally (no network call).
- *      This is only an optimization: it needs SYNAPSE_JWT_SECRET in this process.
- *   b. Check this process's own 60s cache of "login is disabled" → skip the backend
+ *   a. Check this process's own 60s cache of "login is disabled" → skip the backend
  *      call. Never a cookie: the client could set one (S9, below).
- *   c. Fetch /api/auth/status from backend (server-side, internal token injected).
- *      The backend is the single owner of SYNAPSE_JWT_SECRET, so this call ALSO
- *      validates the session (via the forwarded X-Synapse-Session header) and
- *      returns `authenticated`. This is the authoritative gate — it works even
- *      when the local fast-path can't (empty/mismatched secret in this process).
- *   d. If login required and not authenticated → a page is redirected to
+ *   b. Fetch /api/auth/status from backend (server-side, internal token injected).
+ *      It also validates the `synapse_session` cookie (via the forwarded
+ *      X-Synapse-Session header) and returns `authenticated`. Nothing about a
+ *      session is decided here: a login session ends when the password changes,
+ *      and an access-link one when the link does, which only the backend knows (F1904).
+ *   c. If login required and not authenticated → a page is redirected to
  *      /login?redirect=<original_path>; an /api/* call gets 401 JSON (F178)
- *   e. If login not required → cache result for 60s and proceed
+ *   d. If login not required → cache result for 60s and proceed
  */
 import { NextRequest, NextResponse } from 'next/server';
-import { jwtVerify } from 'jose';
 
 import { BACKEND_URL } from '@/lib/backend';
 import { MAX_REQUEST_BODY_BYTES } from '@/lib/requestBodyLimit';
@@ -79,23 +76,6 @@ function shouldBypassAuth(pathname: string): boolean {
     if (AUTH_BYPASS_EXCEPTIONS.some(p => pathname.startsWith(p))) return false;
     if (WEBHOOK.test(pathname)) return true;
     return AUTH_BYPASS_PREFIXES.some(p => pathname.startsWith(p));
-}
-
-async function verifyJwt(token: string, secret: string): Promise<boolean> {
-    try {
-        const { payload } = await jwtVerify(token, new TextEncoder().encode(secret), {
-            algorithms: ['HS256'],
-            issuer: 'synapse',
-        });
-        // An access-link session (D124) is valid only while its token is still
-        // the install's and login is still off — facts only the backend holds.
-        // Not trusted here: it falls through to /api/auth/status, so a rotated
-        // link or a newly-set password sends the browser to the gate rather than
-        // to pages whose every call the backend refuses.
-        return payload.atf === undefined;
-    } catch {
-        return false;
-    }
 }
 
 /**
@@ -210,16 +190,7 @@ export async function proxy(request: NextRequest) {
         return NextResponse.next({ request: { headers: requestHeaders } });
     }
 
-    const jwtSecret = process.env.SYNAPSE_JWT_SECRET || '';
-
-    // Fast path: valid session cookie → proceed without hitting backend
     const sessionCookie = request.cookies.get('synapse_session')?.value;
-    if (sessionCookie && jwtSecret) {
-        const valid = await verifyJwt(sessionCookie, jwtSecret);
-        if (valid) {
-            return NextResponse.next({ request: { headers: requestHeaders } });
-        }
-    }
 
     // Cache hit: this process asked the backend under a minute ago and login
     // was off. S9: this used to be a `synapse_auth_cache=no_auth_required`
@@ -230,8 +201,7 @@ export async function proxy(request: NextRequest) {
     }
 
     // Cache miss: ask the backend whether login is required AND validate our
-    // session. Forwarding the cookie lets the backend (the sole secret owner)
-    // authenticate us even when the local fast-path above couldn't.
+    // session, by the cookie forwarded to it.
     const backendUrl = BACKEND_URL;
     let loginRequired = false;
     let authenticated = false;
