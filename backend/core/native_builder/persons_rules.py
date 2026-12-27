@@ -44,6 +44,10 @@ _ABOUT_THE_BUILD = re.compile(
 _MARKS = re.compile(r"[*_`\"'“”‘’]")
 #: What follows a rule and takes part of it back.
 _NARROWS = re.compile(r"^,?\s*(?:except|unless|beyond|other than|apart from|without|until|outside)\b")
+#: A dash ends a rule as a full stop does (F1902), unless the words after it may take part of the rule back: more words
+#: than `_NARROWS` has, since a dash leads into an aside. A hyphen is a dash only with a space on each side.
+_DASH_ENDS = re.compile(r"(?:\s*[\u2013\u2014]|\s+--?(?=\s))(?!\s*(?:except|unless|beyond|other than|apart from|without|until|"
+                        r"outside|but|though|although|however|if|when|where|only (?:if|when|where|after|for|with))\b)")
 
 
 def rules(words: str) -> list[str]:
@@ -72,8 +76,8 @@ def _holds(text: str, rule: str) -> bool:
     at = -1
     while (at := text.find(rule, at + 1)) >= 0:
         after = text[at + len(rule):]
-        if (at == 0 or not text[at - 1].isalnum()) and re.match(r"$|\s*[.;:!?,)\u00b6]|\s+and\b", after) \
-                and not _NARROWS.match(after):
+        ends = re.match(r"$|\s*[.;:!?,)\u00b6]|\s+and\b", after) or _DASH_ENDS.match(after)
+        if (at == 0 or not text[at - 1].isalnum()) and ends and not _NARROWS.match(after):
             return True
     return False
 
