@@ -1,14 +1,14 @@
 {
- "commit": "91a283e8f8ac1da99853914f6ca11e76ead5fe49",
+ "commit": "bfbb76f77fe80528fbc41c9c814d555e79d53b42",
  "pages": [
   {
-   "description": "AI automation without the surprises. Describe a recurring job in plain words, and get a workflow you can read, that runs the same way every time and checks with you before anything goes out.",
+   "description": "Learn to build AI agents and workflows: describe the job to Synapse AI, approve the plan, and run it on SynapseOrch Cloud or your own servers.",
    "edition": "both",
    "kind": "guide",
    "sections": [
     {
      "anchor": "",
-     "excerpt": "BookOpen, Bot, CalendarClock, Cloud, Code, FileText, Inbox, MessageSquare, Rocket, Server, WandSparkles, Workflow, } from 'lucide-react'; SynapseOrch turns the jobs your team repeats every week into workflows that run themselves — the report, the triage, the brief, the review. You describe the job in plain words, it builds the workflow, and a person signs off wherever the output leaves the…",
+     "excerpt": "BookOpen, Bot, CalendarClock, Cloud, Code, FileText, Inbox, MessageSquare, Rocket, Server, WandSparkles, Workflow, } from 'lucide-react'; SynapseOrch turns the jobs your team repeats every week into workflows that run themselves — the report, the triage, the brief, the review. You describe the job in plain words to Synapse AI, the built-in assistant. It shows you a plan, builds the workflow when…",
      "heading": ""
     },
     {
@@ -275,7 +275,7 @@
     },
     {
      "anchor": "messaging-channels",
-     "excerpt": "The editor has five tabs: Setup, Messaging Channels, Runs, Metrics and Used by. On Cloud the agent is one page, and its channels are under Where it works. Messaging Channels lists the channels this agent answers on — Telegram, and when self-hosted Slack, Discord, Teams or WhatsApp — and whether each is running. A channel can front several agents and an agent can answer on several channels; assign…",
+     "excerpt": "The editor has five tabs: Setup, Messaging Channels, Runs, Metrics and Used by. On Cloud the agent is one page, and its channels are under Where it works. Messaging Channels lists the channels this agent answers on — Telegram, Slack or Discord, and when self-hosted Teams or WhatsApp too — and whether each is running. A channel can front several agents and an agent can answer on several channels…",
      "heading": "Messaging Channels"
     },
     {
@@ -1893,7 +1893,7 @@
     },
     {
      "anchor": "the-from-content-mark",
-     "excerpt": "A card or note written by an agent that had read outside content (a web page, an email, a tool's result) is marked From content. An agent that later reads it is treated the same way: its words can't unlock a tool that needs approval, and a remember asks first. Your own cards are never marked. A lead a website visitor left (since 2.2.10, self-hosted) is marked From a visitor instead, and reads…",
+     "excerpt": "A card or note written by an agent that had read outside content (a web page, an email, a tool's result) is marked From content. An agent that later reads it is treated the same way: its words can't unlock a tool that needs approval, and a remember asks first. Your own cards are never marked. A lead a website visitor left (self-hosted since 2.2.10) is marked From a visitor instead, and reads Came…",
      "heading": "The From content mark"
     },
     {
@@ -4159,7 +4159,7 @@
    "title": "Retrieve, then write"
   },
   {
-   "description": "Work that starts without anyone pressing Run: a workflow every Monday morning, an agent that answers in Telegram (and in Slack or Discord when self-hosted), and a human step that asks its question in a channel.",
+   "description": "Work that starts without anyone pressing Run: a workflow every Monday morning, an agent that answers in Slack, Telegram or Discord, and a human step that asks its question in a channel.",
    "edition": "both",
    "kind": "guide",
    "sections": [
@@ -4195,12 +4195,12 @@
     },
     {
      "anchor": "answer-in-slack-telegram-or-discord",
-     "excerpt": "A channel connects the workspace to a chat app once; then any agents you choose answer there. Each person who messages the bot gets their own conversation. On Cloud, channels connect to Telegram. Slack and Discord connect on a self-hosted install; on Cloud their cards answer Slack is not configured on this deployment (or Discord).",
+     "excerpt": "A channel connects the workspace to a chat app once; then any agents you choose answer there. Each person who messages the bot gets their own conversation. Slack, Telegram and Discord connect on Cloud and self-hosted. Microsoft Teams and WhatsApp are self-hosted only: see Messaging.",
      "heading": "Answer in Slack, Telegram or Discord"
     },
     {
      "anchor": "connect-the-app",
-     "excerpt": "Open Channels and press Connect a channel. - Slack or Discord (self-hosted) — you go to the app's own screen to authorize it, and come back connected. - Telegram — make a bot with @BotFather in Telegram, paste its token, and press Validate & connect.",
+     "excerpt": "Open Channels and press Connect a channel. - Slack or Discord — on Cloud, you go to the app's own screen to authorize it, and come back connected. Self-hosted, you paste its tokens (where to find them). - Telegram — make a bot with @BotFather in Telegram, paste its token, and press Validate & connect.",
      "heading": "Connect the app"
     },
     {
@@ -4328,7 +4328,7 @@
     },
     {
      "anchor": "give-it-knowledge-skills-and-memory-if-it-needs-them",
-     "excerpt": "- Knowledge bases — tick the bases it should answer from, up to 10. It searches them with searchknowledge and cites each passage it uses. The Order desk answers from Compliance guides and Suppliers & invoices. - Skills — instructions it loads when a task calls for them (below). - Channels — the Telegram bots it answers on (and Slack or Discord, self-hosted), once you connect one. - Memory — off…",
+     "excerpt": "- Knowledge bases — tick the bases it should answer from, up to 10. It searches them with searchknowledge and cites each passage it uses. The Order desk answers from Compliance guides and Suppliers & invoices. - Skills — instructions it loads when a task calls for them (below). - Channels — the Telegram, Slack and Discord channels it answers on, once you connect one. - Memory — off by default.…",
      "heading": "Give it knowledge, skills and memory, if it needs them"
     },
     {
@@ -4471,7 +4471,7 @@
     },
     {
      "anchor": "add-cases",
-     "excerpt": "Press Add case for each one: a short name and the input. Harbor & Pine's four are the questions stockists really ask — What is the 30-day rule for shipping mail and internet orders?, Who should we notify after a data breach?, one about disposing of paper records, one about terms for a new account. Suggest cases proposes some from the workflow itself. Press Save set.",
+     "excerpt": "Press Add case for each one: a short name and the input. Harbor & Pine's four are the questions stockists really ask — What is the 30-day rule for shipping mail and internet orders?, Who should we notify after a data breach?, one about disposing of paper records, one about terms for a new account. Suggest cases proposes some from the workflow itself. In Notes, say what a case is there to check…",
      "heading": "Add cases"
     },
     {
@@ -5100,7 +5100,7 @@
     },
     {
      "anchor": "leads",
-     "excerpt": "Since 2.2.10, self-hosted, a widget can save a visitor's details for your team. Under File leads on, pick one of the workspace's shared boards, or leave it at None. Boards must be on. SynapseOrch Cloud doesn't have it yet. When a visitor asks to be contacted, or gives their details for a quote or a booking, the agent saves them once as a task on that board. The title reads like Lead: Dana Reyes…",
+     "excerpt": "A widget can save a visitor's details for your team (self-hosted since 2.2.10). Under File leads on, pick one of the workspace's shared boards, or leave it at None. Boards must be on. When a visitor asks to be contacted, or gives their details for a quote or a booking, the agent saves them once as a task on that board. The title reads like Lead: Dana Reyes, boiler service, and the card holds…",
      "heading": "Filing leads on a board"
     },
     {
@@ -5958,13 +5958,13 @@
    "title": "Use an AI CLI You Already Have"
   },
   {
-   "description": "Cloud providers each show up as a card in Settings → Models. Click a card, paste your API key and click the card's Save; a region or model list, where the provider needs one, saves with the Save at the foot of the card. The provider's models appear in the model selectors.",
+   "description": "Use your own API key for OpenAI, Claude, Gemini, Bedrock, Groq, OpenRouter and 11 more, or any OpenAI-compatible endpoint. What each provider needs.",
    "edition": "both",
    "kind": "guide",
    "sections": [
     {
      "anchor": "",
-     "excerpt": "You only need an API key for the providers you actually use — SynapseOrch picks the provider for each call from the model name.",
+     "excerpt": "Each provider is a card in Settings → Models. Click a card, paste your API key and click the card's Save; the provider's models then appear in the model selectors. A region or model list, where the provider needs one, saves with the Save at the foot of the card. You only need an API key for the providers you actually use — SynapseOrch picks the provider for each call from the model name.",
      "heading": ""
     },
     {
@@ -6696,7 +6696,7 @@
     },
     {
      "anchor": "configuring-a-human-step",
-     "excerpt": "The prompt fills in { }, nested paths too ({ }); the older single-brace is read the same way. It fills in the workspace's variables too, { }, but a variable stored as a secret reads (a secret is not shown here): the question goes to messaging channels, email and the API, and the secret never does. An object or a list shows as JSON, and a reference that finds nothing is said in words, never left…",
+     "excerpt": "The prompt fills in { }, nested paths too ({ }); the older single-brace is read the same way. It fills in the workspace's variables too, { }, but a variable stored as a secret reads (a secret is not shown here): the question goes to messaging channels, email and the API, and the secret never does. A reference that finds nothing is said in words, never left as braces: (no value: state.review has…",
      "heading": "Configuring a human step"
     },
     {
