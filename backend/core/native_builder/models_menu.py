@@ -68,6 +68,9 @@ class ModelEntry:
     #: Whether it thinks, billed as output, where a host says so (F1890): what an estimate counts, and never what a
     #: pick is made from (`reasoning`). None: read from its name.
     thinks: bool | None = None
+    #: Its maker is retiring it (F1906): deprecated by its provider for a workspace's own key, or a host's word for its
+    #: own. It still answers, so whoever uses it keeps it; it is never picked or offered while another fits.
+    retiring: bool = False
 
 
 @dataclass(frozen=True)
@@ -171,7 +174,8 @@ def _entry(model_id: str, pricing: dict) -> ModelEntry:
         family=row.family if row else None, tier=row.tier if row else None,
         generation=row.generation if row else None, small=row.small if row else None,
         fit=model_facts.builder_fit(model_id, window=window, tools=spec.caps.tools),
-        rank=(model_facts.measured(model_id) or (None, None))[1])
+        rank=(model_facts.measured(model_id) or (None, None))[1],
+        retiring=source == "key" and model_facts.deprecated(model_id))
 
 
 async def with_host_facts(entries: list[ModelEntry]) -> list[ModelEntry]:
@@ -475,6 +479,31 @@ def _within(fitting: list[ModelEntry], ceiling: bool) -> list[ModelEntry]:
             if not ceiling or e.price_out is None or e.price_out <= AUTO_PICK_CEILING_USD_PER_MTOK_OUT] or fitting
 
 
+def _staying(entries: list[ModelEntry]) -> list[ModelEntry]:
+    """`entries` without those their makers are retiring (F1906), unless they are all there is."""
+    return [e for e in entries if not e.retiring] or entries
+
+
+def _known(e: ModelEntry) -> bool:
+    """Whether anything but its price says it is good: the host's rank, a measure, or its facts."""
+    return e.host_rank is not None or e.rank is not None or e.fit == "recommended"
+
+
+def _vouched(fitting: list[ModelEntry]) -> list[ModelEntry]:
+    """What an automatic pick chooses among (F1906): price alone never says a model is good, so it orders only the
+    models of one of these, the first that has any within the ceiling: those the host ranked; those the product knows
+    build well, measured or by their facts; those nothing marks as not for building; then whatever fits. Without it the
+    dearest unknown model was "the strongest", and a safety classifier, the cheapest of all, got the narrow jobs."""
+    affordable = [e for e in fitting
+                  if e.price_out is None or e.price_out <= AUTO_PICK_CEILING_USD_PER_MTOK_OUT]
+    for chosen in ([e for e in affordable if e.host_rank is not None],
+                   [e for e in affordable if _known(e)],
+                   [e for e in affordable if e.fit != "not_for_building"], affordable):
+        if chosen:
+            return chosen
+    return fitting
+
+
 def _by_need(fitting: list[ModelEntry], needs: str, *, ceiling: bool, has_tools: bool) -> ModelEntry:
     if needs == "reasoning":
         return ordered(_within(fitting, ceiling), has_tools)[0]
@@ -485,14 +514,15 @@ def _best(fitting: list[ModelEntry], needs: str, *, has_tools: bool, narrow: boo
           default: str | None) -> tuple[ModelEntry, str]:
     """The best fit in one pool (Naveen, 10-30, replacing F966's cheapest-first): the cheapest only for a narrow job;
     the strongest within the ceiling for reasoning; else the workspace's default where it fits, then the strongest
-    within the ceiling."""
+    within the ceiling. Cheapest and strongest of the models somebody vouched for (`_vouched`, F1906)."""
+    known = _vouched(_staying(fitting))
     if narrow and needs != "reasoning":
-        return _by_need(fitting, "simple", ceiling=True, has_tools=has_tools), "narrow"
+        return _by_need(known, "simple", ceiling=True, has_tools=has_tools), "narrow"
     if needs == "reasoning":
-        return _by_need(fitting, "reasoning", ceiling=True, has_tools=has_tools), "reasoning"
+        return _by_need(known, "reasoning", ceiling=True, has_tools=has_tools), "reasoning"
     if default and (mine := next((e for e in fitting if e.id == default), None)):
         return mine, "default"
-    return ordered(_within(fitting, True), has_tools)[0], "best"
+    return ordered(known, has_tools)[0], "best"
 
 
 #: The price bands a stand-in keeps to (F1369), USD per 1M output tokens: never in a dearer band than the refused one.
@@ -500,8 +530,9 @@ STAND_IN_BANDS = (1.0, 5.0, float(AUTO_PICK_CEILING_USD_PER_MTOK_OUT))
 
 
 async def stand_in(refused: str, *, has_tools: bool) -> str | None:
-    """The model a call its provider refused as gone answers from, once (F1369, cap-04): the cheapest that fits from
-    the **same provider and the same pool** (the workspace's own key, or the platform's), never in a dearer price band
+    """The model a call its provider refused as gone answers from, once (F1369, cap-04): the cheapest that fits, of
+    those somebody vouched for (`_vouched`, F1906), from the **same provider and the same pool** (the workspace's own
+    key, or the platform's), never in a dearer price band
     than the refused one's, never above the automatic ceiling. None when there is none, or the refused one's price is
     not known: a person who chose one provider never has a call sent to another because a model retired."""
     gone = await _own(refused, await _pricing())
@@ -510,7 +541,7 @@ async def stand_in(refused: str, *, has_tools: bool) -> str | None:
     bound = next((b for b in STAND_IN_BANDS if gone.price_out <= b), STAND_IN_BANDS[-1])
     fitting = [e for e in await menu() if e.id != refused and e.provider == gone.provider and e.source == gone.source
                and _fits(e, "simple", has_tools) and e.price_out is not None and e.price_out <= bound]
-    return sorted(fitting, key=lambda e: _cheapest_first(e, has_tools))[0].id if fitting else None
+    return sorted(_vouched(_staying(fitting)), key=lambda e: _cheapest_first(e, has_tools))[0].id if fitting else None
 
 
 #: Said after a pick's reason when the model picked is small (F1598): a fact, never a judgement of it.
@@ -652,17 +683,24 @@ def stronger_than(current: str, needs: str, *, has_tools: bool, menu: list[Model
     """The next real step up from `current`, with its price, for Synapse AI to offer (F1018). Below the ceiling, the
     strongest within it; only from a model at or above the ceiling, the strongest above it (SAI2's probe: from Nova
     Pro, Sonnet, not Opus). Never an unpriced one: an offer says what it costs. None when nothing is stronger.
+    Where nothing within the ceiling is stronger, it is the nearest one above it (F1906): the best model within the
+    ceiling had no step up at all, though an offer spends nothing by itself. Never one its maker is retiring.
     `long_inputs`: the job reads long inputs (Synapse AI itself; an agent planned for them), so a model known to hold
     less than `LONG_WINDOW` is no step up (F1591), as `pick` passes it over."""
     now = next((e for e in menu if e.id == current), None)
     fitting = [e for e in menu if e.source not in ("cli", "local") and _fits(e, needs, has_tools, long_inputs)
-               and e.price_out is not None and e.id != current]
+               and e.price_out is not None and e.id != current and not e.retiring]
     # Stronger is ahead of it in the one order (F1598), which the pick reads too.
     order = ordered([*fitting, *([now] if now is not None else [])], has_tools)
     priced = order[:next(n for n, e in enumerate(order) if e is now)] if now is not None else order
+    if now is not None and _known(now):
+        priced = [e for e in priced if _known(e)]  # dearer is not stronger (F1906)
     at_ceiling = now is not None and (now.price_out or 0) >= AUTO_PICK_CEILING_USD_PER_MTOK_OUT
     within = [e for e in priced if e.price_out <= AUTO_PICK_CEILING_USD_PER_MTOK_OUT]
-    pool = [e for e in priced if e.price_out > AUTO_PICK_CEILING_USD_PER_MTOK_OUT] if at_ceiling else within
+    above = [e for e in priced if e.price_out > AUTO_PICK_CEILING_USD_PER_MTOK_OUT]
+    pool = above if at_ceiling else within
+    if not pool and now is not None and above:
+        pool = [ordered(above, has_tools)[-1]]
     if not pool:
         return None
     best = ordered(pool, has_tools)[0]
