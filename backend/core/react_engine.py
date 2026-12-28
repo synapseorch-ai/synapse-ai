@@ -641,6 +641,26 @@ def _reply_kept(action_text: str, offered, is_browser,
             forged.group(1).strip("[]<>/") if forged else None)
 
 
+def _words_beside_calls(action_text: str, offered) -> str:
+    """What a reply says beside the calls it wrote: its text with each call taken out, and the tag or fence that held
+    it. Any other JSON is part of what it says: an answer may be an object."""
+    text, said, at = action_text, [], 0
+    pos = text.find("{")
+    while pos >= 0:
+        try:
+            obj, end = json.JSONDecoder().raw_decode(text, pos)
+        except json.JSONDecodeError:
+            pos = text.find("{", pos + 1)
+            continue
+        if calls_in(obj, offered):
+            said.append(text[at:pos])
+            at = end
+        pos = text.find("{", end)
+    words = _re.sub(r"<tool_call>\s*</tool_call>|```[\w-]*\s*```", "", "".join([*said, text[at:]]), flags=_re.IGNORECASE)
+    words = _re.sub(r"\n{3,}", "\n\n", words).strip()
+    return words if any(ch.isalnum() for ch in words) else ""
+
+
 #: The namespaces providers put on a function's name: OpenAI's `functions.` (F550, gpt-4.1-mini) and the Gemini SDK's
 #: `default_api` (F779, Gemini 3 Flash in E2's measure).
 PROVIDER_NAMESPACES = ("functions.", "default_api:", "default_api.")
@@ -2033,20 +2053,50 @@ async def run_agent_step(
     # still calls a tool ends the turn unanswered, as the guard always did: "hi" on Nova Pro read the workspace
     # three times and the step failed with an error page, though nothing it needed was missing.
     _answering_from: dict | None = None
+    # The agent's own plan, written the same again and again (F1907). It is no work, so repeating it is no reason to end
+    # the work: at the guard's third the list is set aside, not offered again, and the agent goes on with its other
+    # tools. `_list_only` counts the replies after that which held a call to it and nothing else.
+    _list_aside = False
+    _list_only = 0
+    _list_asked = False  # asked once more for its answer in words, after a reply that wrote its plan instead
     # An agent offered no tool at all (no tools, no finish tools; Synapse AI's talk step) that calls one anyway: the
     # refusal starts the same answer turn, and a call there ends in words (SAI2-P4). Any other agent: as before.
     _called_with_nothing = False
 
     def _tools_now(tools):
-        """The tools offered to this reply: all of them, or on the guard's answer turn none but a finish tool."""
+        """The tools offered to this reply: all of them (but the plan once it is set aside), or on the guard's answer
+        turn none but a finish tool."""
         if _answering_from is None:
-            return tools
+            return tools if not _list_aside else [
+                t for t in (tools or []) if ((t.get("function") or {}).get("name") or t.get("name")) != TASK_TOOL_NAME
+            ] or None
         kept = [t for t in (tools or []) if ((t.get("function") or {}).get("name") or t.get("name")) in _finish]
         return kept or None
 
     def _tools_json_now() -> str:
-        """The prompt's tool list on the guard's answer turn: its finish tools, or none."""
-        return json.dumps(_tools_now(ollama_tools) or [])
+        """The prompt's tool list: every tool, without the plan once it is set aside; on the guard's answer turn its
+        finish tools, or none."""
+        if _answering_from is not None:
+            return json.dumps(_tools_now(ollama_tools) or [])
+        if not _list_aside:
+            return tools_json
+        return str([
+            {"tool": t.name if hasattr(t, "name") else t.get("function", {}).get("name"),
+             "description": t.description if hasattr(t, "description") else t.get("function", {}).get("description"),
+             "schema": t.inputSchema if hasattr(t, "inputSchema") else t.get("function", {}).get("parameters")}
+            for t in all_tools
+            if (t.name if hasattr(t, "name") else t.get("function", {}).get("name")) != TASK_TOOL_NAME
+        ])
+
+    def _set_list_aside() -> None:
+        nonlocal _list_aside, current_context_text
+        if _list_aside:
+            return
+        _list_aside = True
+        _log.info(f"📋 the same task list {REPEAT_STOP_AT}× — set aside, going on with the other tools")
+        current_context_text += (
+            f"\nSystem: your task list has not changed, so it is set aside: `{TASK_TOOL_NAME}` is no longer offered. "
+            "Go on with the work with your other tools, or give your final response if it is done.\n")
 
     def _repeat_sentence(stop: dict) -> str:
         """The guard's ending in chat, for a repeated call or a repeated round (F243, F476)."""
@@ -2138,7 +2188,10 @@ async def run_agent_step(
             _read_window.clear()  # it could have changed things: what was read before may read differently now
             _seen = 0
         _count = max(_repeat_count, _seen)
-        if _count >= REPEAT_STOP_AT:
+        if _record["tool"] == TASK_TOOL_NAME and _task_tool_enabled:
+            if _count >= REPEAT_STOP_AT:
+                _set_list_aside()
+        elif _count >= REPEAT_STOP_AT:
             _repeat_stop = {"tool_name": _record["tool"], "count": _count}
         elif _count == REPEAT_NOTE_AT:
             _when = ("twice in a row" if _repeat_count == _count else
@@ -2159,7 +2212,10 @@ async def run_agent_step(
         if len(records) < 2:
             return
         _names = ", ".join(dict.fromkeys(str(r["tool"]) for r in records))
-        if _round_count >= REPEAT_STOP_AT:
+        if _names == TASK_TOOL_NAME and _task_tool_enabled:
+            if _round_count >= REPEAT_STOP_AT:
+                _set_list_aside()
+        elif _round_count >= REPEAT_STOP_AT:
             _repeat_stop = {"tool_name": _names, "count": _round_count, "round": len(records)}
         elif _round_count == REPEAT_NOTE_AT:
             current_context_text += (
@@ -2791,11 +2847,11 @@ async def run_agent_step(
             active_sys_prompt = build_system_prompt(
                 # On the guard's answer turn the prompt lists no tool but a finish one (F1015): a provider whose tools
                 # are written into the prompt (Bedrock's, prod's Nova Pro) would otherwise still be shown them.
-                agent_system_template, tools_json if _answering_from is None else _tools_json_now(), session_id,
+                agent_system_template, _tools_json_now(), session_id,
                 _get_session_state, server_module.memory_store, agent_id=agent_id_for_session,
                 inject_tools=inject_tools_in_prompt,
                 native_reasoning=_native_reasoning,
-                task_list=_task_tool_enabled,  # taught only where offered (F803)
+                task_list=_task_tool_enabled and not _list_aside,  # taught only where offered (F803)
             )
             if _told_of_calls:
                 active_sys_prompt += OWN_CALLS_SECTION
@@ -2811,8 +2867,9 @@ async def run_agent_step(
             # The run's task list, rebuilt every turn so it is always current.
             if _task_tool_enabled and _tasks:
                 tail_parts.append(
-                    "Current task list for this run (keep statuses true with "
-                    f"{TASK_TOOL_NAME} as you work):\n{render_tasks(_tasks)}"
+                    ("Your task list, as you last wrote it" if _list_aside else
+                     f"Current task list for this run (keep statuses true with {TASK_TOOL_NAME} as you work)")
+                    + f":\n{render_tasks(_tasks)}"
                 )
             # A team's task list (TEAM1a), as a lead's own plan is shown: from what its turn
             # wrote, never a board read per call.
@@ -3246,6 +3303,47 @@ async def run_agent_step(
                 tool_calls = []
                 final_response = NO_TOOLS_SENTENCE
                 break
+            if tool_calls and _task_tool_enabled and (_list_aside or _answering_from is not None) and all(
+                    _offered_name(c.get("tool", ""), tool_schema_map) in (TASK_TOOL_NAME, LEGACY_TASK_TOOL_ALIAS)
+                    for c in tool_calls):
+                # Nothing but its plan, once that is set aside or its answer was asked for (F1907). What it says beside
+                # a plan with nothing left open is its answer, as is what it says when it was already asked once more.
+                # Otherwise the call is not made and it is asked: for the work, then for the answer, then the guard's
+                # ending below.
+                _said = "" if _finish else _words_beside_calls(action_text, tool_schema_map)
+                _plan, _ = validate_tasks_args(tool_calls[-1].get("arguments", {}))
+                _closed = _plan is not None and not open_tasks(_plan)
+                _last_turn = (_answering_from or {}).get("why") == "turns"
+                if _said and (_closed or _list_asked):
+                    if _closed and _plan != _tasks:
+                        _tasks, _tasks_touched = _plan, True
+                        yield {"type": "tasks_updated", "tasks": [dict(t) for t in _tasks], "turn": turn + 1}
+                    for _e in _unstream("tool_call"):
+                        yield _e
+                    _answer_filter = None
+                    tool_calls, action_text = [], _said
+                elif turn + 1 < max_turns and not _last_turn and not _list_asked:
+                    for _e in _unstream("tool_call"):
+                        yield _e
+                    tool_calls = []
+                    _list_only += 1
+                    if _answering_from is None and _list_only < REPEAT_STOP_AT:
+                        current_context_text += (
+                            f"\nSystem: that call was not made: `{TASK_TOOL_NAME}` is set aside. Go on with the work "
+                            "with your other tools, or give your final response if it is done.\n")
+                    else:
+                        if _answering_from is None:
+                            _answering_from = {"tool_name": TASK_TOOL_NAME, "count": _list_only + 1}
+                        _list_asked = True
+                        _finish_line = (f" by calling {' or '.join(f'`{n}`' for n in _finish)}" if _finish else
+                                        " in words")
+                        current_context_text += (
+                            f"\nSystem: that call was not made: your task list is not needed now. Give your final "
+                            f"response{_finish_line}, whole, from what you have: no other tool is offered for this "
+                            "reply.\n")
+                    yield {"type": "status", "message": "Answering from what it already has" if _list_asked else
+                           "Its plan has not changed: going on with the work"}
+                    continue
             if _answering_from is not None and any(
                     _offered_name(c.get("tool", ""), tool_schema_map) not in _finish for c in tool_calls):
                 # Asked to answer from what it had, it called again: the guard's ending, as before F1015.
@@ -3366,7 +3464,7 @@ async def run_agent_step(
                 # on the record. `cancelled` is the honest escape for work that
                 # turned out not to matter.
                 _open = open_tasks(_tasks) if _tasks_touched else []
-                if _open and _task_nudges < 2 and turn + 1 < max_turns:
+                if _open and _task_nudges < 2 and turn + 1 < max_turns and not _list_aside:
                     _task_nudges += 1
                     current_context_text += (
                         f"\nSystem: You still have {len(_open)} open task(s):\n"
