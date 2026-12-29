@@ -467,9 +467,10 @@ class TestLoginGate:
         _store.prepare()
         from core.user_auth import hash_password
         monkeypatch.setenv("SYNAPSE_JWT_SECRET", "a-test-secret-long-enough-for-hs256")
-        _store.save_settings({"login_enabled": True, "login_username": "naveen",
-                              "login_password_hash": hash_password("pw")})
+        stored = hash_password("pw")
+        _store.save_settings({"login_enabled": True, "login_username": "naveen", "login_password_hash": stored})
         target._install_settings.cache_clear()
+        return stored
 
     def test_off_asks_for_nothing(self, clean_install):
         target.resolve().ensure_key()
@@ -481,13 +482,24 @@ class TestLoginGate:
             t.ensure_key()
         assert _keys() == [], "nothing is minted before the login"
 
-        t.save_session(create_session_token("naveen"))
+        t.save_session(create_session_token("naveen", login_on))
         target.resolve().ensure_key()
         assert len(_keys()) == 1
+
+    def test_a_session_from_before_a_password_change_is_not_one(self, login_on):
+        """F1904: as in the browser, the password's change ends the sessions made with the old one."""
+        from core.user_auth import create_session_token, hash_password
+        from synapse import _store
+        t = target.resolve()
+        t.save_session(create_session_token("naveen", login_on))
+        _store.save_settings({"login_password_hash": hash_password("a new one")})
+        target._install_settings.cache_clear()
+        with pytest.raises(CliError, match="synapse login"):
+            target.resolve().ensure_key()
 
     def test_a_session_for_someone_else_is_not_one(self, login_on):
         from core.user_auth import create_session_token
         t = target.resolve()
-        t.save_session(create_session_token("someone-else"))
+        t.save_session(create_session_token("someone-else", login_on))
         with pytest.raises(CliError):
             target.resolve().ensure_key()

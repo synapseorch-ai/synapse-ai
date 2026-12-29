@@ -36,6 +36,10 @@ mcp>=1.29,<2
 chromadb>=0.5,<2
 ollama>=0.2,<1
 beautifulsoup4>=4.12,<5
+# beautifulsoup4's selectors, named to hold their floor: 4.x reads a hostile page's selectors in linear time
+# (F1899). It needs Python 3.11.5, so an older 3.11 gets the last release that runs there.
+soupsieve>=4.1.6,<5 ; python_full_version >= '3.11.5'
+soupsieve>=2.10,<3 ; python_full_version < '3.11.5'
 playwright>=1.44,<2
 # The web scraper (tools/web_scraper.py) drives Playwright itself: stealth on each
 # context, pages read as Markdown (F1157, in place of crawl4ai).

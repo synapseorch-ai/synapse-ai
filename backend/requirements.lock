@@ -415,8 +415,14 @@ sniffio==1.3.1
     # via
     #   anthropic
     #   google-genai
-soupsieve==2.9.2
-    # via beautifulsoup4
+soupsieve==2.10 ; python_full_version < '3.11.5'
+    # via
+    #   -r requirements.txt
+    #   beautifulsoup4
+soupsieve==4.1.6 ; python_full_version >= '3.11.5'
+    # via
+    #   -r requirements.txt
+    #   beautifulsoup4
 sqlalchemy==2.0.52
     # via -r requirements.txt
 sse-starlette==3.4.8

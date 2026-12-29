@@ -160,9 +160,10 @@ class TestUserAuth:
 
     def test_session_token_roundtrip(self):
         from core.user_auth import create_session_token, verify_session_token
-        token = create_session_token("alice")
-        assert verify_session_token(token) == "alice"
-        assert verify_session_token("garbage.token.value") is None
+        token = create_session_token("alice", "hash-1")
+        assert verify_session_token(token, "hash-1") == "alice"
+        assert verify_session_token(token, "hash-2") is None, "made with a password since replaced"
+        assert verify_session_token("garbage.token.value", "hash-1") is None
 
 
 class TestCompaction:

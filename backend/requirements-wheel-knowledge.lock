@@ -734,7 +734,7 @@ pyparsing==3.3.2
     # via
     #   -c .knowledge-constraints.txt
     #   httplib2
-pypdf==6.21.4
+pypdf==7.4.2
     # via
     #   -c .knowledge-constraints.txt
     #   synapse-orch-ai (../pyproject.toml)
@@ -886,9 +886,15 @@ sniffio==1.3.1
     # via
     #   -c .knowledge-constraints.txt
     #   anthropic
-soupsieve==2.9.2
+soupsieve==2.10 ; python_full_version < '3.11.5'
     # via
     #   -c .knowledge-constraints.txt
+    #   synapse-orch-ai (../pyproject.toml)
+    #   beautifulsoup4
+soupsieve==4.1.6 ; python_full_version >= '3.11.5'
+    # via
+    #   -c .knowledge-constraints.txt
+    #   synapse-orch-ai (../pyproject.toml)
     #   beautifulsoup4
 sqlalchemy==2.0.52
     # via

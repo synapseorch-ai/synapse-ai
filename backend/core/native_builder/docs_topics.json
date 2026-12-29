@@ -1,5 +1,5 @@
 {
- "commit": "bfbb76f77fe80528fbc41c9c814d555e79d53b42",
+ "commit": "6d63cd1db43b03d3779e2ba8694469bcf3d10347",
  "pages": [
   {
    "description": "Learn to build AI agents and workflows: describe the job to Synapse AI, approve the plan, and run it on SynapseOrch Cloud or your own servers.",
@@ -2402,7 +2402,7 @@
     },
     {
      "anchor": "templates",
-     "excerpt": "The last step, Start with ready-made workflows, lists templates recommended for your answers. Each one is a real, working set of agents and workflows — not a stub. Adding one creates its agents, its workflow and any tools it needs, and you edit from there. - Recommended templates are ticked for you, as many as your plan has room for; the count reads, for example, 2 of 3 workflows on the Free…",
+     "excerpt": "Workflows › Templates lists ready-made workflows, with the ones that fit your answers marked Recommended. Each one is a real, working set of agents and workflows — not a stub. Press a card to read what it does, then Add to workspace. That creates its agents, its workflow and any tools it needs, and opens the workflow, where Run now asks what to work on. - To add several, tick their cards and…",
      "heading": "Templates"
     },
     {

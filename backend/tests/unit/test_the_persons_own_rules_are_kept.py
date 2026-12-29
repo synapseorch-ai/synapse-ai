@@ -61,6 +61,10 @@ class TestWhatKeepsIt:
         "Match by exact SKU only. Never promise delivery.",
         "Rules:\n- match by **exact SKU** only\n- Never promise delivery\nThen write the reply.",
         "Match by exact SKU only, and never promise delivery, and be brief.",
+        # A dash ends the rule as a full stop does (F1902).
+        "Match by exact SKU only — it never guesses. Never promise delivery — only say what the catalogue states.",
+        "Match by exact SKU only – no guesses. Never promise delivery - a person confirms the dates.",
+        "Match by exact SKU only. Never promise delivery—leave the dates to a person.",
     ])
     def test_their_words_as_they_said_them(self, prompt):
         assert R.dropped(_plan(prompt), RULES) == []
@@ -70,6 +74,11 @@ class TestWhatKeepsIt:
         "Match by exact SKU only. Never promise delivery unless the item is in stock.",
         "Match by exact SKU only. Never promise delivery, except for stocked items.",
         "Match by exact SKU only. Never promise delivery or stock beyond the catalogue.",
+        "Match by exact SKU only. Never promise delivery — except for stocked items.",
+        "Match by exact SKU only. Never promise delivery - unless the item is in stock.",
+        "Match by exact SKU only. Never promise delivery—but a stocked item may have a date.",
+        "Match by exact SKU only. Never promise delivery — only when the item is in stock.",
+        "Match by exact SKU only. Never promise delivery-date changes.",
         "Match by exact SKU only. Avoid promising delivery.",
         "Match by exact SKU only.",
     ])

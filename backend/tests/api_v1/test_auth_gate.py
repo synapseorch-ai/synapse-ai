@@ -3,8 +3,8 @@
 The Next.js proxy forwards the `synapse_session` cookie as the `X-Synapse-Session`
 header and gates protected routes on the `authenticated` field. The backend is the
 sole owner of SYNAPSE_JWT_SECRET, so this endpoint is the authoritative check — it
-works even when the proxy's local JWT fast-path can't (empty/mismatched secret in
-the frontend process), which is exactly the redirect-loop bug this guards against.
+is the only one the proxy asks: a password session is valid only while the password it was made with is still the
+install's, which the backend alone knows.
 """
 
 _SETTINGS = {
@@ -15,8 +15,10 @@ _SETTINGS = {
 
 
 def _patch_settings(monkeypatch, settings):
+    import core.config as config_mod
     import core.routes.auth as auth_mod
     monkeypatch.setattr(auth_mod, "load_settings", lambda: settings)
+    monkeypatch.setattr(config_mod, "load_settings", lambda: settings)  # what `session_ok` reads
 
 
 class TestAuthStatusGate:
@@ -26,7 +28,7 @@ class TestAuthStatusGate:
         monkeypatch.setenv("SYNAPSE_JWT_SECRET", "test-secret-" + "a" * 40)
         _patch_settings(monkeypatch, _SETTINGS)
         from core.user_auth import create_session_token
-        token = create_session_token("admin")
+        token = create_session_token("admin", "x")
 
         resp = await client.get("/api/auth/status", headers={"X-Synapse-Session": token})
         assert resp.status_code == 200
@@ -62,7 +64,7 @@ class TestAuthStatusGate:
         # validate — the gate stays closed rather than looping.
         monkeypatch.setenv("SYNAPSE_JWT_SECRET", "backend-secret-" + "a" * 40)
         from core.user_auth import create_session_token
-        token = create_session_token("admin")
+        token = create_session_token("admin", "x")
         monkeypatch.setenv("SYNAPSE_JWT_SECRET", "different-secret-" + "b" * 40)
         _patch_settings(monkeypatch, _SETTINGS)
 

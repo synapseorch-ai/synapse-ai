@@ -78,7 +78,8 @@ async def test_a_password_wins_over_the_link(monkeypatch):
     monkeypatch.setattr(internal_auth, "_login_required", lambda: True)
     assert (await _exchange()).status_code == 409
     assert (await _call("GET", "/api/settings", session=session)).status_code == 401
-    password_session = user_auth.create_session_token("owner")
+    monkeypatch.setattr("core.config.load_settings", lambda: {"login_password_hash": "a-hash"})
+    password_session = user_auth.create_session_token("owner", "a-hash")
     assert (await _call("GET", "/api/settings", session=password_session)).status_code == 200
 
 

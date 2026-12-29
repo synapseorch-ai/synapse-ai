@@ -160,6 +160,41 @@ class TestBrief5ASiteWithNoKeptSignInSaysWhereToSignIn:
         assert render(plan).count(NO_SESSION) == 1
 
 
+class TestAPersonsStepSaysItsValuesInWords:
+    """What a Human step shows is filled from the run, so before a run the card says each value in words, never the
+    braces it is written in (F1901)."""
+
+    @staticmethod
+    def _asks(prompt: str) -> str:
+        steps = [{**s, "prompt": prompt} if s["id"] == "approve" else s for s in REFUND["steps"]]
+        return _said(_plan({**REFUND, "steps": steps})).step_words["approve"]
+
+    @pytest.mark.parametrize("prompt, said", [
+        ("Refund decision\n\n{{state.draft.summary}}\n\nEmail to: {{ state.draft.customer_email }}",
+         "Refund decision\n\nthe summary\n\nEmail to: the customer email"),
+        ("Refund {state.amount}?", "Refund the amount?"),
+        ("Here is the {{state.draft.summary}}. Send your {{state.reply}}?", "Here is the summary. Send your reply?"),
+        ("First of them: {{state.found.items.0}}", "First of them: the items"),
+        ("Read {{state.draft_reply.text}}", "Read the draft reply"),
+        ("They wrote: {{state.user_input}}", "They wrote: the run's message"),
+        ("Post it as {{global.company_name}}?", "Post it as the company name?"),
+    ])
+    def test_each_value_is_named(self, prompt, said):
+        assert self._asks(prompt) == f'stops and asks you: "{said}"'
+
+    @pytest.mark.parametrize("prompt", ["Approve this refund?", "Use {curly} braces, or {{name}}?", "Is 5 {€} right?"])
+    def test_text_that_names_no_value_is_left_as_written(self, prompt):
+        assert self._asks(prompt) == f'stops and asks you: "{prompt}"'
+
+    def test_the_last_message_has_no_braces_either(self):
+        steps = [{**s, "prompt": "Send {{state.draft.summary}}?"} if s["id"] == "approve" else s
+                 for s in REFUND["steps"]]
+        plan = _said(_plan({**REFUND, "steps": steps}))
+        assert "Send the summary?" in PW.summary(plan) and "{{" not in PW.summary(plan)
+        assert "Send the summary?" in render(plan) and "{{state.draft.summary}}" not in render(plan)
+        assert "{{state.draft.summary}}" in next(s for s in plan.steps if s.id == "approve").prompt, "the step keeps it"
+
+
 class TestBld1sPartsAreRows:
     def test_an_agents_switches_are_said(self):
         a = PW.agent_parts({"name": "Clerk", "tools": ["vault_read"], "memory": True, "knowledge": ["kb_1"],

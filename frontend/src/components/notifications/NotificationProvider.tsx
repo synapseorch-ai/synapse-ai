@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { LogIn, PauseCircle, X } from 'lucide-react';
+import { AUTH_CHANGED_EVENT } from '@/lib/auth';
 import { readWithStallTimeout } from '@/lib/sse';
 import { plainText } from '@/lib/plainText';
 import { voiceItemHref } from '@/components/phone/phone';
@@ -75,6 +76,15 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     // the access link rotated). Said once and kept on screen, rather than
     // retried every 5 s or sent to /login under the person's unsaved work.
     const [signedOut, setSignedOut] = useState(false);
+    // Settings changed the login and signed this browser in again. The old
+    // session ended a moment before, so a connection made in between was told
+    // it is signed out: that line goes, and the notifications connect anew (F1904).
+    const [signIns, setSignIns] = useState(0);
+    useEffect(() => {
+        const again = () => { setSignedOut(false); setSignIns(n => n + 1); };
+        window.addEventListener(AUTH_CHANGED_EVENT, again);
+        return () => window.removeEventListener(AUTH_CHANGED_EVENT, again);
+    }, []);
     const browserEnabledRef = useRef(false);
     const lastIdRef = useRef(0);
     const toastKeyRef = useRef(0);
@@ -228,7 +238,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         };
         connect();
         return () => { stopped = true; controller.current?.abort(); };
-    }, [handleNotification]);
+    }, [handleNotification, signIns]);
 
     const unseenCount = notifications.filter(n => n.id > seenId).length;
 

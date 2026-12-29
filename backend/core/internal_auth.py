@@ -124,19 +124,21 @@ def _gate_required() -> bool:
 def session_ok(token: str) -> bool:
     """Whether this session opens the app now.
 
-    A password session is valid while it is ours and unexpired. An access-link
+    A password session is valid while it is ours, unexpired, and made with the
+    password stored now, so changing it ends the others (F1904). An access-link
     session (it carries `atf`) also needs login to be off and the token it was
     made from to still be the install's — so turning login on, or rotating the
     link, ends it.
     """
-    from core.user_auth import access_fingerprint, access_token, session_claims
+    from core.config import load_settings
+    from core.user_auth import access_fingerprint, access_token, password_unchanged, session_claims
 
     claims = session_claims(token)
     if claims is None:
         return False
     atf = claims.get("atf")
     if atf is None:
-        return True
+        return password_unchanged(claims, load_settings().get("login_password_hash"))
     current = access_token()
     return bool(current) and not _login_required() and hmac.compare_digest(
         str(atf), access_fingerprint(current)
@@ -159,6 +161,18 @@ def signed_in(request: Request) -> bool:
     link), else with a session, by header or cookie. For a route the middleware does not gate because a browser
     reaches it by navigating (`/auth/login`, F1535): the middleware's own test."""
     return not _gate_required() or _has_session(request)
+
+
+async def still_signed_in(request: Request) -> bool:
+    """`signed_in`, asked again while a long answer is being sent (F1904). A request keeps the settings it began with,
+    so a password changed since is seen only by binding them anew."""
+    from core import settings_runtime
+
+    token = await settings_runtime.bind()
+    try:
+        return signed_in(request)
+    finally:
+        settings_runtime.reset(token)
 
 
 _LOGIN_REQUIRED = JSONResponse(status_code=401, content={"detail": "Login required"})
