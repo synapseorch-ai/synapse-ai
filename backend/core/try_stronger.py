@@ -22,8 +22,9 @@ from typing import Any
 
 #: The event's type.
 KIND = "try_stronger"
-#: Why a turn stopped that a stronger model cannot mend: a cap or the wallet stopped it, and a stronger one costs more.
-CAPPED = frozenset({"run_cap", "spend_limit"})
+#: Why a turn stopped that a stronger model cannot mend: a cap or the wallet stopped it, and a stronger one costs more;
+#: or there is no browser for it, whatever the model (F1909).
+CAPPED = frozenset({"run_cap", "spend_limit", "no_browser"})
 #: A builder run's state: the run it tries again, and the model it was tried on.
 RETRIED_KEY, RETRIED_ON_KEY = "retried_from", "retried_on"
 #: On the failed run: its retry was pressed (claimed once, under the chat's lock).

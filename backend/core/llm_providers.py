@@ -209,8 +209,8 @@ _STOP_REASONS = {
     "content_filter": "stop", "function_call": "tool_use",
     # Gemini (upper-cased in the SDK)
     "MAX_TOKENS": "max_tokens", "STOP": "stop", "SAFETY": "stop", "RECITATION": "stop",
-    # Bedrock Converse
-    "end_turn ": "stop", "max_tokens ": "max_tokens",
+    # Bedrock Converse. A call it could not read is dropped from the reply: a call was meant, and none came (F1910).
+    "end_turn ": "stop", "max_tokens ": "max_tokens", "malformed_tool_use": "tool_use",
 }
 
 
