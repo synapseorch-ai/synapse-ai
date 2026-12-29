@@ -207,6 +207,7 @@ class _Ctx:
     agents: dict[str, AgentParts]  # by the name or id a step's `agent` gives
     names: dict[str, str]  # step id → name
     fills: set[str]
+    no_runs: str = ""  # why a run here gets no browser, in the host's words (F1908)
 
 
 def _names(ids: list[str] | None, ctx: _Ctx) -> str:
@@ -414,7 +415,42 @@ def _off_mcp(plan: Plan, _ctx: _Ctx) -> list[str]:
     return [unconnected_server_line(m) for m in getattr(plan, "mcp_servers", None) or [] if not m.connected]  # F1225
 
 
-_OFF: list[Callable[[Plan, _Ctx], list[str]]] = [_off_schedule, _off_no_tools, _off_sessions, _off_knowledge,
+def _off_browser(plan: Plan, ctx: _Ctx) -> list[str]:
+    """The steps that work in a browser, where a run here gets none (F1908): the workflow was planned, built and run, and
+    only its failed run said so. First, since the workflow stops there, with the ways on: chat, the host's own offer,
+    and the web reader, which opens a public page in a run."""
+    if not ctx.no_runs:
+        return []
+    out = []
+    for s in _all_steps(plan):
+        a = ctx.agents.get(s.agent or "") if s.type == "agent" else None
+        holds = bool(a and (a.browser or any(t.startswith("browser_") for t in a.tools)))
+        if s.type != "browser" and not holds:
+            continue
+        others = holds and not a.browser and any(not t.startswith("browser_") for t in a.tools)
+        chat = f' Or open "{a.name}" in Chat and ask it there.' if holds else ""
+        out.append(f'"{s.name}" works in a browser, so {"it can only use its other tools" if others else "a run stops there"}. '
+                   f"{ctx.no_runs.rstrip('.')}.{chat} If it only reads public pages, ask me to use the web reader for it instead")
+    return out
+
+
+async def no_browser_runs() -> str:
+    """Why a workflow's run here gets no browser, in the host's words, or "" (F1908). A check that fails or does not
+    answer in time says nothing: the run says it then."""
+    import asyncio
+
+    from core.builder_tools import _browser_refused
+    from core.native_builder.lookup import BROWSER_CHECK_SECONDS
+
+    try:
+        refused = await asyncio.wait_for(_browser_refused("run"), BROWSER_CHECK_SECONDS)
+    except Exception as exc:  # noqa: BLE001 — never in a plan's way
+        _log.warning("whether a run gets a browser was not read: %s", type(exc).__name__)
+        return ""
+    return str((refused or {}).get("error") or "").strip()
+
+
+_OFF: list[Callable[[Plan, _Ctx], list[str]]] = [_off_browser, _off_schedule, _off_no_tools, _off_sessions, _off_knowledge,
                                                  _off_apis, _off_mcp]
 
 
@@ -425,7 +461,7 @@ def _all_steps(plan: Plan) -> list[Step]:
 
 
 def _context(plan: Plan, titles: dict[str, str], agents: dict[str, dict] | None,
-             kb_names: dict[str, str] | None) -> _Ctx:
+             kb_names: dict[str, str] | None, no_runs: str = "") -> _Ctx:
     parts: dict[str, AgentParts] = {}
     names = {aid: str(saved.get("name") or aid) for aid, saved in (agents or {}).items() if isinstance(saved, dict)}
     for aid, saved in (agents or {}).items():
@@ -434,17 +470,26 @@ def _context(plan: Plan, titles: dict[str, str], agents: dict[str, dict] | None,
     for new in plan.agents:
         parts[new.name] = agent_parts(new, kb_names=kb_names, agent_names=names)
     return _Ctx(titles=titles, agents=parts, names={s.id: s.name for s in _all_steps(plan)},
-                fills=set(plan.model_fills))
+                fills=set(plan.model_fills), no_runs=no_runs)
 
 
 def describe(plan: Plan, *, titles: dict[str, str], agents: dict[str, dict] | None = None,
-             kb_names: dict[str, str] | None = None) -> tuple[dict[str, str], list[str], list[str]]:
-    """The plan's words: each step's by its id, the plan's own parts, and what is missing or off."""
-    ctx = _context(plan, titles, agents, kb_names)
+             kb_names: dict[str, str] | None = None,
+             no_runs: str = "") -> tuple[dict[str, str], list[str], list[str]]:
+    """The plan's words: each step's by its id, the plan's own parts, and what is missing or off. `no_runs`:
+    `no_browser_runs()`'s answer, asked once by the async callers."""
+    ctx = _context(plan, titles, agents, kb_names, no_runs)
     steps = {s.id: _step_words(s, ctx) for s in _all_steps(plan)}
     parts = [w for row in _PLAN_PARTS for w in row(plan, ctx)]
     off = list(dict.fromkeys(w for row in _OFF for w in row(plan, ctx)))
     return steps, parts, off
+
+
+async def say(plan: Plan, server_module: Any, agents: dict[str, dict] | None) -> None:
+    """The plan's words read from its parts as they are now, and put on it: the card's, and the build's last word."""
+    plan.step_words, plan.part_words, plan.off = describe(
+        plan, titles=await tool_titles(server_module), agents=agents, kb_names=await kb_names(),
+        no_runs=await no_browser_runs())
 
 
 def missing_words(plan: Plan) -> list[str]:
@@ -482,7 +527,7 @@ async def workflow_said(orch: dict, server_module: Any) -> dict[str, list[str]] 
         return None
     agents = {a["id"]: a for a in await load_user_agents() if a.get("id")}
     steps, parts, off = describe(plan, titles=await tool_titles(server_module), agents=agents,
-                                 kb_names=await kb_names())
+                                 kb_names=await kb_names(), no_runs=await no_browser_runs())
     off = [w for w in off if not w.startswith("its schedule")]  # a saved schedule says its own state
     for sched in await schedules.load():
         if sched.get("target_id") == orch.get("id") and not sched.get("enabled"):

@@ -1133,9 +1133,7 @@ async def fill(plan: Plan, server_module: Any, *, found: dict[str, ToolStatus] |
             from core.routes.agents import load_user_agents
 
             agents = {a["id"]: a for a in await load_user_agents() if a.get("id")}
-        out.step_words, out.part_words, out.off = parts_words.describe(
-            out, titles=await parts_words.tool_titles(server_module), agents=agents,
-            kb_names=await parts_words.kb_names())
+        await parts_words.say(out, server_module, agents)
     except Exception as exc:  # noqa: BLE001 — words it cannot read leave the card as it was; the check goes on
         _log.warning("the plan's parts were not said: %s", exc)
 

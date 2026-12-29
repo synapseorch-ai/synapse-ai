@@ -3375,9 +3375,7 @@ async def check_build(args: dict, server_module: Any, events: list[dict]) -> dic
         from core.native_builder import parts_words
 
         try:
-            plan.step_words, plan.part_words, plan.off = parts_words.describe(
-                plan, titles=await parts_words.tool_titles(server_module), agents=ws.agents,
-                kb_names=await parts_words.kb_names())
+            await parts_words.say(plan, server_module, ws.agents)
         except Exception as exc:  # noqa: BLE001 — words it cannot read leave the card as it was (as `O.fill` does)
             _log.warning("the plan's parts were not said again: %s", exc)
     board_notes = [f'Its cards go on the shared board "{b.name}" (on the Boards screen)'

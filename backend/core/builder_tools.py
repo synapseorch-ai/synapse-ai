@@ -2216,7 +2216,9 @@ async def _refused(kind: str, adding: int) -> dict | None:
 # ─── The Browser's parts: what a host decides (F1189; BRW3's binding) ────────
 
 #: Whether the Browser is on this workspace's plan: async `check(kind) -> reason | None`, kind "step" (a Browser
-#: step), "agent" (a Browser agent) or "agent_browser" (an agent's sites, sessions or recordings). None: OSS, always.
+#: step), "agent" (a Browser agent) or "agent_browser" (an agent's sites, sessions or recordings), and "run": whether a
+#: workflow's run gets one, where a plan has the browser in chat only (F1908; said, never a save's refusal).
+#: None: OSS, always.
 _browser_check: Any = None
 #: The host's own pick rule: async `check(caller, lists, stored) -> reason | None` (cloud's `picks.checked`). None:
 #: this engine's (`save_checks.check_picks`).
