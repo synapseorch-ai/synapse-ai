@@ -3547,7 +3547,8 @@ def asked_context(input_keys: Any, shared_state: dict, step_history: Any) -> tup
     return agent_context, context_key, typed
 
 
-#: The steps an answer leads on through to the step it decides (F1753): as `approved_sends` walks a plan.
+#: The steps an answer leads on through to the first tool it decides (F1753). `approved_sends` walks a plan further, to
+#: every action the answer covers (F1913): a plan is asked about a blank field, where a run would refuse the answer.
 _DECIDES = (StepType.IF_ELSE, StepType.SWITCH, StepType.EVALUATOR)
 
 
