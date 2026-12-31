@@ -1,5 +1,5 @@
 {
- "commit": "6d63cd1db43b03d3779e2ba8694469bcf3d10347",
+ "commit": "d049e6d9e7ca590276c42719eae8259629b3b67b",
  "pages": [
   {
    "description": "Learn to build AI agents and workflows: describe the job to Synapse AI, approve the plan, and run it on SynapseOrch Cloud or your own servers.",
@@ -6345,6 +6345,11 @@
      "heading": "Connecting a local server"
     },
     {
+     "anchor": "what-a-local-server-is-given",
+     "excerpt": "The process runs with the variables you add, on top of the SynapseOrch backend's environment. Since 2.2.14, two things are left out of that environment: - SynapseOrch's own secrets: its sign-in and internal keys, its access token, and its database, Redis and file storage credentials. - Model keys, such as OPENAIAPIKEY, ANTHROPICAPIKEY or GEMINIAPIKEY. A server that calls a model of its own needs…",
+     "heading": "What a local server is given"
+    },
+    {
      "anchor": "preset-shortcuts",
      "excerpt": "Local Presets above the form has one preset, Git (uvx mcp-server-git, Unique ID Git). Click it to fill the form, add --repository /path/to/repo to the arguments, then click Connect Server.",
      "heading": "Preset shortcuts"
@@ -6386,7 +6391,7 @@
     },
     {
      "anchor": "troubleshooting",
-     "excerpt": "If a local server fails to connect: 1. Test the command manually in a terminal on the SynapseOrch host — it should start without errors. 2. Check that the command is on the backend's PATH. 3. Verify any required environment variables are set. 4. Check the backend's log for the server's error output. 5. Click Retry connection on the card.",
+     "excerpt": "If a local server fails to connect: 1. Test the command manually in a terminal on the SynapseOrch host — it should start without errors. 2. Check that the command is on the backend's PATH. 3. Verify any required environment variables are set. A model key goes in the server's own Environment Variables: one set for the machine isn't passed on. 4. Check the backend's log for the server's error…",
      "heading": "Troubleshooting"
     },
     {
