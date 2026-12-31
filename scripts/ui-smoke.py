@@ -13846,7 +13846,7 @@ async def check_runanswer(browser) -> str:
         # The page reads the answered run from here on.
         await ctx.route(re.compile(r".*/api/orchestrations/runs/run_smoke_m2b_wait(\?.*)?$"), _answer(answered))
         await card.get_by_role("button", name="Approve payment").click()
-        await page.get_by_text("Answer sent — the run is resuming.").wait_for(timeout=10_000)
+        await page.get_by_text("Answer sent.").wait_for(timeout=10_000)
         if sent != [{"response": {"approved": True, "note": "Paid on Friday"}}]:
             bad.append(f"the answer posted {sent}")
         try:
@@ -13895,7 +13895,7 @@ async def check_emptyanswer(browser) -> str:
                 bad.append(f"{path}: Send answer stays disabled after an answer was typed")
             else:
                 await send.click()
-                await page.get_by_text("Answer sent — the run is resuming.").first.wait_for(timeout=10_000)
+                await page.get_by_text("Answer sent.").first.wait_for(timeout=10_000)
             if sent != [{"response": "Looks right, go ahead"}]:
                 bad.append(f"{path}: posted {sent}")
         finally:
@@ -13993,7 +13993,7 @@ async def check_homeanswer(browser) -> str:
         await ctx.route(re.compile(r".*/api/orchestrations/runs(\?.*)?$"),
                         _answer([_m2b_summary(r) for r in answered.values()]))
         await first.get_by_role("button", name="Approve payment").click()
-        await page.get_by_role("status").filter(has_text="Answer sent — the run is resuming.").first.wait_for(timeout=10_000)
+        await page.get_by_role("status").filter(has_text="Answer sent.").first.wait_for(timeout=10_000)
         await cards.filter(has_text="INV-1048").get_by_role("button", name="Decline").click()
         await page.get_by_role("status").filter(has_text="Answer sent").nth(1).wait_for(timeout=10_000)
         want = [("/api/orchestrations/runs/run_smoke_m2b_wait/human-input", {"response": {"approved": True, "note": "Paid on Friday"}}),

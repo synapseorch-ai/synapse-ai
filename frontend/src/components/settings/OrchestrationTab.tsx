@@ -1498,7 +1498,7 @@ export function OrchestrationTab({ initialRunId, initialOrchId, newRequest, open
                 setRunLog(prev => appendRunLog(prev, `Human response submitted`));
                 setHumanResponse('');
                 setAnswerDialog(false);
-                resolve('Answer sent — the run is resuming.');
+                resolve('Answer sent.');
             }).then(() => {
                 if (!settled) reject(new Error('The answer could not be sent. Try again.'));
             });

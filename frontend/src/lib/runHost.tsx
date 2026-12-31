@@ -129,7 +129,7 @@ export const OSS_RUN_HOST: RunHost = {
     },
     answer: async (runId, response) => {
         await postAndRelease(`/api/orchestrations/runs/${enc(runId)}/human-input`, { response }, refusedAnswerMessage);
-        return 'Answer sent — the run is resuming.';
+        return 'Answer sent.';
     },
     cancel: async (runId) => {
         const res = await fetch(`/api/orchestrations/runs/${enc(runId)}/cancel`, { method: 'POST' });
