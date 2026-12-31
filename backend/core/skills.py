@@ -36,6 +36,7 @@ from pathlib import Path
 
 import yaml
 
+from core import process_env
 from core.loop_lock import LoopLock
 
 logger = logging.getLogger(__name__)
@@ -337,6 +338,7 @@ async def install_from_cli(package: str) -> dict:
             # skills folder anyway, and a cwd inside the repo invites the CLI to
             # leave scratch files in a git working tree.
             cwd=str(Path.home()),
+            env=process_env.without_own_secrets(),
         )
         stdout, _ = await asyncio.wait_for(
             proc.communicate(), timeout=INSTALL_TIMEOUT_SECONDS

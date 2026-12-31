@@ -37,6 +37,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
 
+from core import process_env
+
 CLI_BASES = ("cli.claude", "cli.gemini", "cli.codex", "cli.copilot")
 
 #: The CLIs given the agent's tools as real tools through the bridge (F753): run
@@ -422,7 +424,7 @@ def build_cli_invocation(base: str, variant: str | None, *, workdir: Path, syste
         raise ValueError(f"Unknown CLI base '{base}'. Supported: {list(_BUILDERS)}")
     system_prompt, prompt = _with_host_note(base, system_prompt, prompt)
     return builder(variant, workdir=workdir, system_prompt=system_prompt, prompt=prompt, effort=effort,
-                   environ=dict(os.environ if environ is None else environ),
+                   environ=process_env.without_own_secrets(environ),
                    codex_catalog=codex_catalog, github_token=github_token,
                    tools=tools if base in BRIDGED_CLIS else None,
                    response_schema=response_schema if isinstance(response_schema, dict) and response_schema else None)

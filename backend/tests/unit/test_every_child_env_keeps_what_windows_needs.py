@@ -35,15 +35,21 @@ LAUNCHES: dict[tuple[str, str, str], tuple[int, str]] = {
     ("browser/host.py", "StdioServerParameters", "_clean_env()"): (2, "Playwright MCP: an allow-list"),
     ("execution/host_runner.py", "asyncio.create_subprocess_exec", "child_env()"): (1, "a host transform: an allow-list"),
     ("knowledge/parse/runner.py", "asyncio.create_subprocess_exec", "child_env()"): (1, "a parse: an allow-list"),
-    ("llm_providers.py", "_run_cli", "inv.env"): (1, "a model CLI: the whole environment less its drop list"),
+    ("llm_providers.py", "_run_cli", "inv.env"): (1, "a model CLI: the environment less our secrets and its drop list"),
     ("llm_providers.py", "subprocess.Popen", "env"): (1, "the same model CLI call"),
-    ("mcp_client.py", "StdioServerParameters", "env"): (1, "an MCP server: the whole environment, and its own"),
+    ("mcp_client.py", "StdioServerParameters", "env"):
+        (1, "an MCP server: for_outside_server (the environment less our secrets and model keys), and its own"),
+    ("providers/cli_status.py", "asyncio.create_subprocess_exec", "process_env.without_own_secrets()"):
+        (1, "a model CLI's version and sign-in checks: the environment less our secrets"),
     ("routes/tools.py", "_server.mcp_manager.add_server", "req.env"): (1, "an added MCP server's own variables"),
     ("scale/worker_server_module.py", "StdioServerParameters", "env"):
         (1, "a worker's tool server: shared_tool_environment (an allow-list) or the whole environment"),
     ("scale/worker_server_module.py", "StdioServerParameters", "env or None"):
         (1, "a configured server's own variables; the MCP SDK adds its Windows defaults"),
-    ("server.py", "StdioServerParameters", "env"): (3, "the app's own MCP servers: the whole environment"),
+    ("server.py", "StdioServerParameters", "env"):
+        (3, "our own tool scripts: the whole environment; the packages npx and uvx fetch: for_outside_server"),
+    ("skills.py", "asyncio.create_subprocess_exec", "process_env.without_own_secrets()"):
+        (1, "the skill installer npx fetches: the environment less our secrets"),
 }
 
 #: The allow-lists themselves: (module, how its environment is built).
