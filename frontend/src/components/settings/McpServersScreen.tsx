@@ -15,12 +15,12 @@
  * screen itself is what stays mounted for the duration, which is the same
  * guarantee with a much smaller thing making it.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useDispatch } from "react-redux";
 
 import { ConfirmDialog, type ToastTone } from "@/components/ui";
 import type { AppDispatch } from "@/store";
-import { addMcpServer, removeMcpServer, updateMcpServerStatus } from "@/store/settingsSlice";
+import { addMcpServer, removeMcpServer, setMcpServers, updateMcpServerStatus } from "@/store/settingsSlice";
 
 import { McpServersTab, type McpNotice } from "./McpServersTab";
 import { StdioPolicy } from "./StdioPolicy";
@@ -48,6 +48,10 @@ const EMPTY_DRAFT: DraftServer = {
     token: "",
 };
 
+/** After a sign-in comes back: how often, and how many times, to ask the server whether the app connected. */
+const CONNECT_CHECK_MS = 1_500;
+const CONNECT_CHECKS = 14;
+
 export function McpServersScreen() {
     const dispatch = useDispatch<AppDispatch>();
     const { mcpServers, loading } = useSettingsData();
@@ -70,22 +74,57 @@ export function McpServersScreen() {
     const [pendingServerName, setPendingServerName] = useState<string | null>(null);
     const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
 
+    // The sign-in window this screen opened last, and the app it is for.
+    const signIn = useRef<{ name: string; opened: Window | null } | null>(null);
+    const openSignIn = (name: string, url: string) => {
+        signIn.current = { name, opened: window.open(url, "_blank") };
+    };
+
     /*
      * The popup posts back here when the user finishes authorising. Registered
      * once for the life of the screen — a listener added per render would miss
      * the message that arrives between two of them.
+     *
+     * Any page can post a message to this window, so one counts only from the
+     * window opened above, and it only says that the sign-in came back.
+     * Whether the app connected is read from the server: the connection is made
+     * after the popup's page is sent, and it can still fail (F1912). The
+     * sender's origin can't be compared with this page's: a provider redirects
+     * to the backend's own port, so the two are never the same.
      */
     const handleOAuthMessage = useCallback(
-        (event: MessageEvent) => {
+        async (event: MessageEvent) => {
+            const current = signIn.current;
             if (event.data?.type !== "MCP_OAUTH_COMPLETE") return;
-            if (event.data.success) {
-                const name = event.data.name as string;
-                dispatch(updateMcpServerStatus({ name, status: "connected" }));
-                show(`${name} connected via OAuth`);
+            if (!current?.opened || event.source !== current.opened) return;
+            const refused = event.data.success !== true;
+            // A refused page is read once: it may be a reload of one that worked.
+            for (let attempt = 0; attempt < (refused ? 1 : CONNECT_CHECKS); attempt += 1) {
+                if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, CONNECT_CHECK_MS));
+                if (signIn.current !== current) return; // another sign-in was opened, or this one was settled
+                try {
+                    const res = await fetch("/api/mcp/servers");
+                    const servers = res.ok ? await res.json() : null;
+                    if (!Array.isArray(servers)) continue;
+                    dispatch(setMcpServers(servers));
+                    if (servers.find((s) => s.name === current.name)?.status !== "connected") continue;
+                } catch {
+                    continue;
+                }
+                signIn.current = null;
                 setPendingServerName(null);
-            } else {
-                show(`OAuth failed: ${event.data.error}`, "danger");
+                show(`${current.name} connected via OAuth`);
+                return;
             }
+            if (signIn.current !== current) return;
+            signIn.current = null;
+            setPendingServerName(null);
+            show(
+                refused
+                    ? `OAuth failed: ${String(event.data.error || "the sign-in was refused")}`
+                    : `${current.name} signed in, but it hasn't connected yet. Use Retry to try again.`,
+                refused ? "danger" : "warning",
+            );
         },
         [dispatch, show],
     );
@@ -149,7 +188,7 @@ export function McpServersScreen() {
                 setLastConnected(false);
                 setPendingServerName(submittedName);
                 show("OAuth required — opening browser. Return here once authorised.", "warning");
-                if (data.auth_url) window.open(data.auth_url, "_blank");
+                if (data.auth_url) openSignIn(submittedName, data.auth_url);
             } else if (data.connected) {
                 setLastConnected(true);
                 show("Server connected and saved");
@@ -185,7 +224,7 @@ export function McpServersScreen() {
                 show(`${name} reconnected`);
             } else if (data.needs_oauth && data.auth_url) {
                 setPendingServerName(name);
-                window.open(data.auth_url, "_blank");
+                openSignIn(name, data.auth_url);
                 show(`Re-authenticating ${name} — complete OAuth in the popup.`, "warning");
             } else {
                 dispatch(updateMcpServerStatus({ name, status: "disconnected" }));

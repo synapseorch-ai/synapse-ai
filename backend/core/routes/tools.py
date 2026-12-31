@@ -764,59 +764,59 @@ def _script_literal(value: str) -> str:
     return json.dumps(value).replace("<", "\\u003c")
 
 
-@router.get("/api/mcp/oauth/callback", response_class=HTMLResponse)
-async def mcp_oauth_callback(code: str = None, state: str = None, error: str = None):
-    """OAuth redirect URI.  Unblocks the waiting background connection task
-    and returns a page that notifies the opener via postMessage then closes."""
-
-    if error or not code or not state:
-        err_msg = error or "Missing OAuth parameters"
-        html = f"""
+def _signin_failed_page(said: str) -> HTMLResponse:
+    """The callback's page when no app was signed in: `said` to the person, and to the screen that opened it."""
+    html = f"""
         <html><head><title>MCP Auth Failed</title></head><body>
-        <p style="font-family:sans-serif;color:#e55">OAuth failed: {escape(err_msg)}</p>
+        <p style="font-family:sans-serif;color:#e55">OAuth failed: {escape(said)}</p>
         <script>
           if (window.opener) {{
-            window.opener.postMessage({{ type:'MCP_OAUTH_COMPLETE', success:false, error:{_script_literal(err_msg)} }}, '*');
+            window.opener.postMessage({{ type:'MCP_OAUTH_COMPLETE', success:false, error:{_script_literal(said)} }}, '*');
             setTimeout(() => window.close(), 2000);
           }}
         </script>
         </body></html>"""
-        return HTMLResponse(html, status_code=400)
+    return HTMLResponse(html, status_code=400)
 
-    found = oauth_state.complete_callback(state, code)
-    name  = (oauth_state.get(state) or {}).get("name", "server") if not found else \
-            next((v["name"] for k, v in {state: oauth_state.get(state)} .items() if v), "server")
 
-    # Retrieve name before pop happened
+@router.get("/api/mcp/oauth/callback", response_class=HTMLResponse)
+async def mcp_oauth_callback(code: str = None, state: str = None, error: str = None):
+    """OAuth redirect URI.  Unblocks the waiting background connection task
+    and returns a page that notifies the opener via postMessage then closes.
+
+    Anyone can open this address, so a `state` that isn't waiting here is refused, and the page names no app: it used
+    to name the first one that wasn't connected and call it connected (F1912). The message goes to any opener ('*')
+    because this page can't know the app's own address: a provider redirects to the backend's port, and the app may be
+    open under any name for this machine. It carries nothing an opener could use, and the Apps screen reads whether
+    the app connected from the server, never from the message."""
+
+    if error or not code or not state:
+        return _signin_failed_page(error or "Missing OAuth parameters")
+
+    # Read before `complete_callback`: the waiting connection takes the entry away as soon as it wakes.
     entry = oauth_state.get(state)
-    server_name = entry["name"] if entry else "server"
-    if not found:
-        # state already popped by callback_handler — get name from config
-        import core.server as _server
-        server_name = next(
-            (s["name"] for s in (_server.mcp_manager.servers_config if _server.mcp_manager else [])
-             if s.get("status") in ("disconnected", "oauth_pending")),
-            "server"
-        )
+    if entry is None or not oauth_state.complete_callback(state, code):
+        return _signin_failed_page(
+            "this sign-in was already used, or SynapseOrch didn't start it. "
+            "Go back to Apps, and if the app isn't connected, connect it again.")
 
-    oauth_state.complete_callback(state, code)   # idempotent if already called
-
+    # The sign-in came back. The connection itself is still being made, so the page doesn't say it was.
+    server_name = entry["name"]
     html = f"""
     <html>
-    <head><title>MCP Connected</title>
+    <head><title>MCP Signed In</title>
     <style>body{{font-family:sans-serif;display:flex;align-items:center;justify-content:center;
     height:100vh;margin:0;background:#0a0a0a;color:#fff}}
     .box{{text-align:center}}.check{{font-size:3rem;color:#22c55e}}</style>
     </head><body>
     <div class="box">
       <div class="check">&#10003;</div>
-      <h2>Connected to {escape(server_name)}!</h2>
-      <p style="color:#888">This tab will close automatically…</p>
+      <h2>Signed in to {escape(server_name)}</h2>
+      <p style="color:#888">SynapseOrch is connecting it now. This tab will close automatically…</p>
     </div>
     <script>
-      const name = {_script_literal(server_name)};
       if (window.opener) {{
-        window.opener.postMessage({{ type:'MCP_OAUTH_COMPLETE', success:true, name }}, '*');
+        window.opener.postMessage({{ type:'MCP_OAUTH_COMPLETE', success:true }}, '*');
         setTimeout(() => window.close(), 1500);
       }}
     </script>
