@@ -20,9 +20,6 @@ path.
 telemetry. It's for developers and automation builders who need an AI workflow to behave the same on its fiftieth run
 as on its first.
 
-**Rather have it built for you?** We'll build it for you on [SynapseOrch Cloud](https://synapseorch.com/), free for the
-first month: [book a 20-minute call](https://synapseorch.com/contact/#book).
-
 ## Install
 
 ```bash
@@ -283,6 +280,9 @@ Security issues: please report them privately — see [SECURITY.md](SECURITY.md)
 
 The same product, run for you: no servers, managed models, plans with a hard monthly limit, and teams with roles.
 [synapseorch.com](https://synapseorch.com)
+
+**Rather have it built for you?** We'll build it for you on [SynapseOrch Cloud](https://synapseorch.com/), free for the
+first month: [book a 20-minute call](https://synapseorch.com/contact/#book).
 
 ## Contributing
 
