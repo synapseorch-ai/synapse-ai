@@ -36,17 +36,21 @@ irm https://synapseorch.com/install.ps1 | iex            # Windows (PowerShell)
 It brings its own Python (and Node.js, if yours is missing or older than 20.9), needs no sudo, keeps everything in
 `~/.synapse`, and ends with a link to open. [pip, npm and Docker ↓](#more-ways-to-install)
 
-## Watch it run a small business
+## Watch it turn a shop's API into a chat that takes orders
 
 <p align="center">
-  <a href="https://www.youtube.com/watch?v=MTzlzpt1U38">
-    <img src="https://raw.githubusercontent.com/synapseorch-ai/synapse-ai/master/.github/assets/readme/build-film.jpg" alt="Watch on YouTube (12:25): I Built an AI Team to Run a Small Business, in Plain English" width="720" />
+  <a href="https://www.youtube.com/watch?v=A7h39cJGwsw">
+    <img src="https://raw.githubusercontent.com/synapseorch-ai/synapse-ai/master/.github/assets/readme/shop-film.jpg" alt="Watch on YouTube (7:33): I Plugged a Shop's API Into an AI Agent. Now It Takes the Orders" width="720" />
   </a>
 </p>
 
-Orders, support tickets, a website chat and a weekly newsletter for a coffee roaster, each set up in plain English. The
-shop is made up; the runs and the emails are real, and every email waits for a yes. The agents' model calls came to just
-under 2¢ on Claude Haiku 5.5. Synapse AI, which built it all, ran on a Claude Code subscription and isn't in that figure.
+Five messages in plain English, and a coffee shop's website has a chat that takes orders, sends payment links and says
+when the coffee will arrive. A refund waits for a yes. The shop is made up and its payment page is in test mode; the runs
+and the emails are real. The customer's whole chat came to about 11¢ on Claude Sonnet 5.5. Synapse AI, which built it all,
+ran on a Claude subscription and isn't in that figure.
+
+Also on YouTube: [an AI team that runs a small business](https://www.youtube.com/watch?v=MTzlzpt1U38) (12:25), with orders,
+support tickets, a website chat and a weekly newsletter, each set up in plain English.
 
 ## Your first workflow, without an account
 
