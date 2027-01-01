@@ -7,14 +7,20 @@ who it goes to without seeing who was approved: what goes out need not be what t
 call to addresses the run holds (`orchestration.grounded`); here the plan is asked, once, to set the send's inputs from
 what the approval showed, as `{{state.<step id>.<field>}}`, and F1402's checks hold what it sets to the tool's schema.
 
-The shape: a Human step, then, through decisions only (if_else, switch, evaluator), a Tool step a model fills whose
-tool takes an address (an input named or described as a recipient, an email or a phone) and does more than read. A
-tool that only reads (a look-up by email) sends to no one, as `grounded` does not hold a read's links. Its lines name
-only what the Human step showed: no mapping is guessed, the planner knows its own fields.
+The shape: a Human step, then, through decisions (if_else, switch, evaluator), other tools and steps side by side
+(parallel, merge), a Tool step a model fills whose tool takes an address (an input named or described as a recipient,
+an email or a phone) and does more than read. A tool that only reads (a look-up by email) sends to no one, as
+`grounded` does not hold a read's links. Its lines name only what the Human step showed: no mapping is guessed, the
+planner knows its own fields.
+
+One yes covers every action up to the next Human step (F1913): "approve, issue the refund, send the email" is one
+approval of both, and stopping at the refund left who the email goes to unseen and unasked. What a step after the
+approval writes (the refund's own number, in the email) can't be on it, so no rule asks for that to be shown. A model
+step ends the walk: it writes something new, which no approval before it could show.
 
 A write inside the workspace (the Vault, a board, an agent's memory: `INSIDE`) sends nothing to anyone either, so no
-rule here holds an approval to it, and the walk from an approval goes on past it as it goes past a decision (F1881):
-a log line "noted as declined" is not what the person approves; the email after the same approval is.
+rule here holds an approval to it, and the walk from an approval goes on past it (F1881): a log line "noted as
+declined" is not what the person approves; the email after the same approval is.
 """
 from __future__ import annotations
 
@@ -29,12 +35,13 @@ from core.templating import STATE_REF
 
 #: Said once a run: the shape is sent back once, then said on the card.
 SAID = "_approved_send_said"
-#: The steps a person's answer leads on through to the step it decides.
-_DECIDES = ("if_else", "switch", "evaluator")
+#: The steps a person's yes leads on through to the actions it covers: a decision, steps side by side and where they
+#: meet, and a tool, held or not (F1913).
+_LEADS_ON = ("if_else", "switch", "evaluator", "parallel", "merge", "tool")
 #: Our own tools that write only inside this workspace (F1881): the Vault's files, a board's cards, an agent's memory.
-#: A step on one sends nothing to anyone, so it is never the send an approval is held to, and a walk from an approval
-#: goes on past it. By the name the plan gives it: this picks which step an approval's words are held to, never
-#: whether a step asks first, which `builder_guard.inside_workspace` decides from where the tool came from.
+#: A step on one sends nothing to anyone, so it is never the send an approval is held to. By the name the plan gives
+#: it: this picks which step an approval's words are held to, never whether a step asks first, which
+#: `builder_guard.inside_workspace` decides from where the tool came from.
 INSIDE = frozenset({"vault_create", "vault_write", "vault_patch", "vault_delete", *BOARD_TOOLS, "remember",
                     "forget_memory"})
 _ADDRESS_NAME = re.compile(r"^(to|cc|bcc|recipients?|e-?mails?|e-?mail_address(es)?|\w+_e-?mails?|phone(_number)?|"
@@ -49,11 +56,15 @@ class Found:
     approval: O.Step
     address: str
     shown: tuple[str, ...]
+    #: The tools that run between the approval and the send (F1913): what they answer may be set too.
+    between: tuple[str, ...] = ()
 
     def sendback(self) -> str:
         refs = ", ".join("{{state.%s}}" % r for r in self.shown)
         where = (f"from what that step showed: {refs}" if self.shown else
                  "from what earlier steps wrote, as {{state.<step id>.<field>}}")
+        if self.shown and self.between:
+            where += ", or from what " + " or ".join("{{state.%s}}" % b for b in self.between) + " answers"
         pick = next((r for r in self.shown if _ADDRESS_FIELD.search(r.rsplit(".", 1)[-1])), None)
         example = f', e.g. "{self.address}": "{{{{state.{pick}}}}}"' if pick else ""
         return (f'step {self.send.id}: it sends after "{self.approval.name}" is approved, but a model would write its '
@@ -91,32 +102,62 @@ def _inside(step: O.Step) -> bool:
     return step.type == "tool" and tool_part(step.tool or "") in INSIDE
 
 
-def _after(steps: list[O.Step], picks: Callable[[O.Step], bool]) -> list[tuple[O.Step, O.Step]]:
-    """Each (Human step, step `picks` holds) where the second follows the first through decisions, and through writes
-    inside the workspace (F1881), only: a log line written between the approval and the send changes neither what was
+def _keys(step: O.Step) -> set[str]:
+    """The names a step's answer is read by: its id, and its output key where it names one."""
+    return {step.id, str((step.config or {}).get("output_key") or step.id)}
+
+
+@dataclass(frozen=True)
+class _Covered:
+    """A step an approval covers, and the steps that run between the two on some way from one to the other."""
+    approval: O.Step
+    step: O.Step
+    between: tuple[O.Step, ...]
+
+    def written_since(self) -> set[str]:
+        """The keys written after the yes and before this step: nothing the approval could show (F1913)."""
+        return set().union(*(_keys(s) for s in self.between))
+
+
+def _goes_on_to(step: O.Step, ran: set[str]) -> list[tuple[str, set[str]]]:
+    """Where a run goes from `step`, each with the steps that have run by then, `ran` being those before it. A
+    Parallel's branches start without each other's answers, and what follows it has them all."""
+    ran = ran | {step.id}
+    then = [n for n in (step.next, *(step.branches or {}).values()) if n]
+    if step.type != "parallel":
+        return [(n, ran) for n in then]
+    body = list(step.body or [])
+    # A branch of several steps, as a workflow made elsewhere is saved: `body` holds its first.
+    saved = [x for c in (step.config or {}).get("parallel_branches") or [] if isinstance(c, list) for x in c]
+    return [*((b, ran) for b in body), *((n, ran.union(body, saved)) for n in then)]
+
+
+def _after(steps: list[O.Step], picks: Callable[[O.Step], bool]) -> list[_Covered]:
+    """Every step `picks` holds that a Human step's yes covers: those the run comes to from it before the next Human
+    step, through decisions, tools and steps side by side (`_LEADS_ON`, F1913). A write inside the workspace is
+    walked past and never held (F1881): a log line written between the approval and the send changes neither what was
     shown nor what goes out."""
     by_id = {s.id: s for s in steps}
-    pairs = []
+    out = []
     for h in steps:
         if h.type != "human":
             continue
-        seen: set[str] = set()
-        todo = [n for n in (h.next, *(h.branches or {}).values()) if n]
+        since: dict[str, set[str]] = {}
+        todo = [(n, set[str]()) for n in (h.next, *(h.branches or {}).values()) if n]
         while todo:
-            sid = todo.pop()
-            if sid in seen or sid not in by_id:
+            sid, ran = todo.pop()
+            if sid not in by_id or (sid in since and ran <= since[sid]):
                 continue
-            seen.add(sid)
-            s = by_id[sid]
-            if s.type in _DECIDES or _inside(s):
-                todo += [n for n in (s.next, *(s.branches or {}).values()) if n]
-            elif picks(s):
-                pairs.append((h, s))
-    return pairs
+            since[sid] = since.get(sid, set()) | ran
+            if by_id[sid].type in _LEADS_ON:
+                todo += _goes_on_to(by_id[sid], since[sid])
+        out += [_Covered(h, s, tuple(x for x in steps if x.id in since[s.id] and x.id != s.id))
+                for s in steps if s.id in since and not _inside(s) and picks(s)]
+    return out
 
 
-def _after_approvals(steps: list[O.Step]) -> list[tuple[O.Step, O.Step]]:
-    """Each (Human step, Tool step a model fills) where the second follows the first (`_after`)."""
+def _after_approvals(steps: list[O.Step]) -> list[_Covered]:
+    """Each Tool step a model fills that an approval covers (`_after`)."""
     return _after(steps, lambda s: O.fills_in(s) and bool(s.tool))
 
 
@@ -158,11 +199,13 @@ async def found_in(plan: O.Plan, ws: Any, server_module: Any) -> list[Found]:
     """Every send after an approval that a model would fill, in the plan's workflow and its inner ones."""
     out = []
     for steps in _workflows(plan):
-        for h, s in _after_approvals(list(steps)):
+        for c in _after_approvals(list(steps)):
+            h, s = c.approval, c.step
             schema, reads = await _what_it_takes(s.tool or "", plan, ws, server_module)
             if reads or (address := address_input(schema)) is None:
                 continue
-            out.append(Found(s, h, address, _shown(h)))
+            out.append(Found(s, h, address, _shown(h),
+                             tuple(b.id for b in c.between if b.type == "tool" and not _inside(b))))
     return out
 
 
@@ -194,8 +237,8 @@ class EmptyStart:
         return ""
 
 
-def _set_after_approvals(steps: list[O.Step]) -> list[tuple[O.Step, O.Step]]:
-    """Each (Human step, Tool step with its inputs set) where the second follows the first (`_after`)."""
+def _set_after_approvals(steps: list[O.Step]) -> list[_Covered]:
+    """Each Tool step with its inputs set that an approval covers (`_after`)."""
     return _after(steps, lambda s: s.type == "tool" and bool(s.tool)
                   and isinstance((s.config or {}).get("tool_arguments"), dict))
 
@@ -210,14 +253,15 @@ async def empty_starts(plan: O.Plan, ws: Any, server_module: Any) -> list[EmptyS
     out: list[EmptyStart] = []
     said: set[tuple[str, str]] = set()
     for steps in _workflows(plan):
-        for h, s in _set_after_approvals(list(steps)):
+        for c in _set_after_approvals(list(steps)):
+            h, s = c.approval, c.step
             _, reads = await _what_it_takes(s.tool or "", plan, ws, server_module)
             if reads:
                 continue
             config = h.config or {}
             fields = [f for f in named(config.get("human_fields") or []) if isinstance(f, dict) and f.get("name")]
             decision = approval_field(fields)
-            keys = {h.id, str(config.get("output_key") or h.id)}
+            keys = _keys(h)
             read = {parts[1] for ref in STATE_REF.findall(json.dumps(s.config["tool_arguments"], default=str))
                     if len(parts := ref.split(".")) > 1 and parts[0] in keys}
             for f in fields:
@@ -282,14 +326,15 @@ def _says_something(name: str, prop: Any) -> bool:
 
 
 async def unshown_in(plan: O.Plan, ws: Any, server_module: Any) -> list[Unshown]:
-    """Every send after an approval, its inputs set, that sends a value from an earlier step its approval never
+    """Every send an approval covers, its inputs set, that sends a value from an earlier step the approval never
     shows: never a tool that only reads, never a write inside the workspace, never what the person answered on the
-    approval itself."""
+    approval itself, never what a step after it wrote (F1913)."""
     import json
 
     out: list[Unshown] = []
     for steps in _workflows(plan):
-        for h, s in _set_after_approvals(list(steps)):
+        for c in _set_after_approvals(list(steps)):
+            h, s = c.approval, c.step
             schema, reads = await _what_it_takes(s.tool or "", plan, ws, server_module)
             if reads:
                 continue
@@ -305,7 +350,9 @@ async def unshown_in(plan: O.Plan, ws: Any, server_module: Any) -> list[Unshown]
                 address = next((str(n) for n in arguments if _ADDRESS_NAME.match(str(n))), None)
                 if address is None:
                     continue
-            own = {h.id, str((h.config or {}).get("output_key") or h.id)}
+            # The person's own answer on the approval, and what a step after their yes wrote (F1913), which the
+            # approval could not show.
+            unasked = _keys(h) | c.written_since()
             shown = _shown(h)
             refs: list[str] = []
             inputs: list[str] = []
@@ -313,7 +360,7 @@ async def unshown_in(plan: O.Plan, ws: Any, server_module: Any) -> list[Unshown]
                 if name != address and not _says_something(name, props.get(name)):
                     continue
                 for ref in STATE_REF.findall(json.dumps(value, default=str)):
-                    if ref.split(".")[0] in own or any(ref == x or ref.startswith(x + ".") for x in shown):
+                    if ref.split(".")[0] in unasked or any(ref == x or ref.startswith(x + ".") for x in shown):
                         continue
                     if ref not in refs:
                         refs.append(ref)

@@ -41,6 +41,7 @@ from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 
+from core import process_env
 from core.config import MCP_SESSION_READ_TIMEOUT, load_settings
 from core.loop_lock import LoopLock
 import core.mcp_oauth_state as oauth_state
@@ -688,7 +689,8 @@ class MCPClientManager:
             await self._set_status(name, "disconnected")
             return None
 
-        env = os.environ.copy()
+        # Never this app's own secrets or model keys (F1911); what the card sets goes on top.
+        env = process_env.for_outside_server()
         env.update(env_vars)
 
         _log.info(f"Connecting to stdio MCP server '{name}' ({command} {args})...")

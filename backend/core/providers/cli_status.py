@@ -28,6 +28,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from core import process_env
 from core.providers.cli_invocation import CLI_BINARIES, gemini_sign_in
 
 #: Settings → Models' provider ids and the CLI each one is.
@@ -117,7 +118,8 @@ async def _run(*argv: str, timeout: float = _PROBE_TIMEOUT, stderr: bool = False
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE if stderr else asyncio.subprocess.DEVNULL, cwd=tempfile.gettempdir())
+            stderr=asyncio.subprocess.PIPE if stderr else asyncio.subprocess.DEVNULL, cwd=tempfile.gettempdir(),
+            env=process_env.without_own_secrets())
     except (OSError, ValueError):
         return None, ""
     try:

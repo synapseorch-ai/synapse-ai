@@ -65,6 +65,13 @@ class BrowserUnavailable(RuntimeError):
     them as its tool result."""
 
 
+class BrowserNotAllowed(BrowserUnavailable):
+    """The host gives this chat or run no browser, and asking again gets the same answer (F1909): what its plan has, or
+    a wallet somebody must fill. `str()` is the host's own sentence. An agent told only that the browser is not
+    available asked for it again and again, each time a paid model call, and could end by answering as if it had
+    looked. A refusal that passes by itself (every browser busy) is not one."""
+
+
 async def unavailable_response(_request, exc: BrowserUnavailable):
     from fastapi.responses import JSONResponse
     return JSONResponse(status_code=503, content={"detail": str(exc)})
@@ -338,6 +345,7 @@ class BrowserTools:
         self.action_gate = None                   # async (owner, tool name) -> a refusal, or None (F1135)
         self._events: dict[str, list[dict]] = {}
         self._handovers: dict[str, dict] = {}       # owner -> the person's turn this call ended on
+        self._not_allowed: dict[str, str] = {}      # owner -> why its host gives it no browser (F1909)
         self._tools: list[types.Tool] | None = None
 
     # ── what the engine's MCP paths call ─────────────────────────────────────
@@ -404,6 +412,9 @@ class BrowserTools:
                 host, sid = await self._session_for(key)
                 status, body = await host.call("POST", "/tool", json={
                     "session_id": sid, "name": name, "args": arguments, "press": press})
+        except BrowserNotAllowed as exc:
+            self._not_allowed[key] = str(exc)
+            return _result(str(exc), error=True)
         except Exception as exc:
             return _result(f"Synapse's browser is not available: {exc}", error=True)
         if body.get("waiting"):
@@ -447,6 +458,9 @@ class BrowserTools:
                 return _result(f"'{name}' needs its inputs: {', '.join(missing)}.", error=True)
         try:
             host, sid = await self._session_for(key)
+        except BrowserNotAllowed as exc:
+            self._not_allowed[key] = str(exc)
+            return _result(str(exc), error=True)
         except Exception as exc:
             return _result(f"Synapse's browser is not available: {exc}", error=True)
         if args.get("carry_on"):
@@ -758,6 +772,10 @@ class BrowserTools:
                 await host.call("POST", "/idle", json={"session_id": record["sid"]}, timeout=15)
         except Exception:
             pass
+
+    def take_not_allowed(self, key: str | None) -> str | None:
+        """Why the owner's host gave it no browser, once: its last call's, when asking again cannot help (F1909)."""
+        return self._not_allowed.pop(key, None) if key else None
 
     def take_events(self, key: str | None) -> list[dict]:
         return self._events.pop(key, []) if key else []

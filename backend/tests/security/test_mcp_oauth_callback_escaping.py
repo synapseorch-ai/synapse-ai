@@ -69,4 +69,4 @@ async def test_a_server_name_is_text_not_markup(payload):
     assert "<img" not in body and "<svg" not in body
     assert body.count("<script") == 1
     assert body.count("</script>") == 1
-    assert "Connected to &lt;" in body or "Connected to &quot;&gt;" in body
+    assert "Signed in to &lt;" in body or "Signed in to &quot;&gt;" in body

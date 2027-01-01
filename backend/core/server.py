@@ -28,6 +28,7 @@ except ImportError:
     print("Warning: MemoryStore dependencies not found. Memory disabled.", file=sys.stderr)
     MemoryStore = None
 
+from core import process_env
 from core.mcp_client import MCPClientManager
 from core.tool_router import ToolRouter
 from core.config import load_settings, get_or_create_jwt_secret
@@ -283,7 +284,7 @@ async def _connect_filesystem_mcp(label: str = "started") -> None:
 
     _filesystem_stack = AsyncExitStack()
     try:
-        env = os.environ.copy()
+        env = process_env.for_outside_server()  # a package npx fetches, not ours (F1911)
         env.update(fs_cfg.get("env", {}))
         server_params = StdioServerParameters(command=cmd, args=fs_cfg["args"], env=env)
         read, write = await _filesystem_stack.enter_async_context(stdio_client(server_params))
@@ -642,7 +643,7 @@ async def lifespan(app: FastAPI):
 
             print(f"Connecting native MCP server '{mcp_name}'...")
             try:
-                env = os.environ.copy()
+                env = process_env.for_outside_server()  # a package uvx fetches, not ours (F1911)
                 # Don't leak the backend's PYTHONPATH into isolated external MCP processes —
                 # it causes their `from main import main` to resolve to backend/main.py instead.
                 env.pop("PYTHONPATH", None)

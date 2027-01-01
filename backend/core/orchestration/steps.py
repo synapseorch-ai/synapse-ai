@@ -316,6 +316,13 @@ def _no_answer_reason(step_name: str, no_answer: dict) -> str:
         # Its model wrote its calls out as text, and again after being told how (F1883): none of them ran.
         return (f"Agent step '{step_name}' stopped without an answer: its model wrote its tool calls out as text "
                 "instead of making them, even after being told how, so none of them ran.")
+    if no_answer.get("why") == "no_browser":
+        # Its host gives this run no browser (F1909): the host's own words, and what to do about it is in them.
+        return f"Agent step '{step_name}' stopped: {no_answer.get('said')}"
+    if no_answer.get("why") == "lost_call":
+        # Its reply ended as a tool call, and no call came with it, time after time (F1910).
+        return (f"Agent step '{step_name}' stopped without an answer: its model's tool calls kept getting lost on their "
+                "way back, so they never ran. Run it again, or give the step another model.")
     if no_answer.get("why") == "spend_limit":
         return (f"Agent step '{step_name}' stopped without an answer: another step would pass its team's spend "
                 f"limit (${float(no_answer.get('limit_usd') or 0):g}).")
@@ -717,7 +724,7 @@ class AgentStepExecutor:
                 from core.boards import resolve as _board_resolve
                 await _board_resolve.release(board_holder, settings=None, why="the step ended", run_id=run.run_id)
 
-        if (no_answer is not None and no_answer.get("why") in ("no_finish", "written_calls")
+        if (no_answer is not None and no_answer.get("why") in ("no_finish", "written_calls", "lost_call")
                 and step.finish_fallback is not None):
             # It answered in words after its reminder, or wrote its calls out as text twice (F1883), and the step says
             # what it ends with then (F958): code's object, marked so, never the agent's words as if they were its
@@ -3540,7 +3547,8 @@ def asked_context(input_keys: Any, shared_state: dict, step_history: Any) -> tup
     return agent_context, context_key, typed
 
 
-#: The steps an answer leads on through to the step it decides (F1753): as `approved_sends` walks a plan.
+#: The steps an answer leads on through to the first tool it decides (F1753). `approved_sends` walks a plan further, to
+#: every action the answer covers (F1913): a plan is asked about a blank field, where a run would refuse the answer.
 _DECIDES = (StepType.IF_ELSE, StepType.SWITCH, StepType.EVALUATOR)
 
 

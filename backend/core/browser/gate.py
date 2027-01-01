@@ -88,6 +88,9 @@ WRITES_A_FILE = frozenset({"filename"})
 CHANGES_PAGE = frozenset(ALLOWED) - {"browser_snapshot", "browser_find", "browser_wait_for", "browser_hand_over",
                                      "browser_run_recording"}
 
+#: Searches the page and answers with what it found, never the page itself, which it leaves as it was (F1910).
+SEARCHES_PAGE = frozenset({"browser_find"})
+
 #: Methods that read. Anything else changes state somewhere.
 _READS = frozenset({"GET", "HEAD", "OPTIONS"})
 

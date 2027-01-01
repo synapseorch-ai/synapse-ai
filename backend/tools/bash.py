@@ -19,6 +19,7 @@ import anyio
 import mcp.types as types
 from mcp.server import Server
 
+from core import process_env
 from core.config import BASH_TIMEOUT_DEFAULT, BASH_TIMEOUT_MAX
 
 
@@ -152,6 +153,9 @@ async def _run_command(shell_cmd: list[str], cwd: str, timeout: float):
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        # This server holds the app's secrets, because it opens the app's store. A command an agent writes gets the
+        # person's own environment without them, or `env` alone would print the key that signs sign-ins (F1911).
+        env=process_env.without_own_secrets(),
         **_own_process_group(),
     )
     try:
